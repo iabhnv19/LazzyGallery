@@ -292,7 +292,9 @@ class MediaViewModel(private val repository: MediaRepository) : ViewModel() {
             if (hasCache) {
                 _isInitialLoadComplete.value = true
                 // Defer MediaStore delta sync so first-frame PagingSource + visible thumbnails load uncontended.
-                kotlinx.coroutines.delay(1200)
+                kotlinx.coroutines.delay(3500)
+            } else {
+                kotlinx.coroutines.delay(1000)
             }
 
             try {

@@ -67,7 +67,7 @@ class MediaRepository(context: Context) {
         private val syncMutex = Mutex()
         @Volatile
         private var lastSyncTimeMs: Long = 0L
-        private const val SYNC_COOLDOWN_MS = 5_000L
+        private const val SYNC_COOLDOWN_MS = 15_000L
 
         // Columns used when querying images.
         val imageProjection = arrayOf(
