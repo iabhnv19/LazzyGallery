@@ -1351,4 +1351,29 @@ class MediaRepository(context: Context) {
 
         emptyList()
     }
+
+    suspend fun getSmartCategoryMedia(category: String): List<MediaModel> = withContext(Dispatchers.IO) {
+        try {
+            val all = fetchAllMedia()
+            all.filter { FaceDetectionHelper.categorizeMedia(it) == category }
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    suspend fun scanFacesForMedia(limit: Int = 20): List<Pair<MediaModel, List<android.graphics.Rect>>> = withContext(Dispatchers.IO) {
+        try {
+            val all = fetchAllMedia().filter { !it.isVideo }.take(limit)
+            val result = mutableListOf<Pair<MediaModel, List<android.graphics.Rect>>>()
+            for (item in all) {
+                val faces = FaceDetectionHelper.detectFaces(context, item.uri)
+                if (faces.isNotEmpty()) {
+                    result.add(item to faces)
+                }
+            }
+            result
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
 }

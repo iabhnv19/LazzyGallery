@@ -238,6 +238,22 @@ class MediaViewModel(private val repository: MediaRepository) : ViewModel() {
         _duplicateStatus.value = DuplicateStatus()
     }
 
+    private val _faceClusters = MutableStateFlow<List<Pair<MediaModel, List<android.graphics.Rect>>>>(emptyList())
+    val faceClusters: StateFlow<List<Pair<MediaModel, List<android.graphics.Rect>>>> = _faceClusters
+
+    private val _isScanningFaces = MutableStateFlow(false)
+    val isScanningFaces: StateFlow<Boolean> = _isScanningFaces
+
+    fun scanFaces() {
+        if (_isScanningFaces.value) return
+        viewModelScope.launch(Dispatchers.IO) {
+            _isScanningFaces.value = true
+            val results = repository.scanFacesForMedia(30)
+            _faceClusters.value = results
+            _isScanningFaces.value = false
+        }
+    }
+
     fun setCurrentViewedMediaId(id: Long?) {
         _currentViewedMediaId.value = id
     }
