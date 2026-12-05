@@ -232,20 +232,24 @@ fun RecentPhotosScreen(
                         if (!gridState.isScrollInProgress) {
                             val visibleItems = gridState.layoutInfo.visibleItemsInfo
                             val lastItemIndex = visibleItems.lastOrNull()?.index ?: return@LaunchedEffect
-                            val imageLoader = coil.Coil.imageLoader(context)
-                            coroutineScope.launch(Dispatchers.IO) {
-                                for (i in (lastItemIndex + 1)..(lastItemIndex + 30)) {
-                                    val media = pagedMediaItems.peek(i) ?: continue
-                                    val request = ImageRequest.Builder(context)
-                                        .data(media.uri)
-                                        .size(200, 200)
-                                        .memoryCacheKey("thumb_${media.id}")
-                                        .diskCacheKey("thumb_${media.id}")
-                                        .memoryCachePolicy(CachePolicy.ENABLED)
-                                        .diskCachePolicy(CachePolicy.ENABLED)
-                                        .allowHardware(true)
-                                        .build()
-                                    imageLoader.enqueue(request)
+                            val itemCount = pagedMediaItems.itemCount
+                            if (lastItemIndex + 1 < itemCount) {
+                                val targetEndIndex = minOf(lastItemIndex + 30, itemCount - 1)
+                                val imageLoader = coil.Coil.imageLoader(context)
+                                coroutineScope.launch(Dispatchers.IO) {
+                                    for (i in (lastItemIndex + 1)..targetEndIndex) {
+                                        val media = try { pagedMediaItems.peek(i) } catch (_: Exception) { null } ?: continue
+                                        val request = ImageRequest.Builder(context)
+                                            .data(media.uri)
+                                            .size(200, 200)
+                                            .memoryCacheKey("thumb_${media.id}")
+                                            .diskCacheKey("thumb_${media.id}")
+                                            .memoryCachePolicy(CachePolicy.ENABLED)
+                                            .diskCachePolicy(CachePolicy.ENABLED)
+                                            .allowHardware(true)
+                                            .build()
+                                        imageLoader.enqueue(request)
+                                    }
                                 }
                             }
                         }

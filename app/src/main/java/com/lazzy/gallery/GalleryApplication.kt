@@ -19,11 +19,10 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 
-class GalleryApplication : Application(), ImageLoaderFactory, ComponentCallbacks2 {
+class GalleryApplication : Application(), ImageLoaderFactory {
 
     override fun onCreate() {
         super.onCreate()
-        registerComponentCallbacks(this)
         // Pre-warm SharedPreferences and Room database off the main thread.
         CoroutineScope(Dispatchers.IO).launch {
             try {
@@ -39,10 +38,6 @@ class GalleryApplication : Application(), ImageLoaderFactory, ComponentCallbacks
                 coil.Coil.imageLoader(this).memoryCache?.clear()
             } catch (_: Throwable) { }
         }
-    }
-
-    override fun onConfigurationChanged(newConfig: Configuration) {
-        super.onConfigurationChanged(newConfig)
     }
 
     override fun onLowMemory() {
