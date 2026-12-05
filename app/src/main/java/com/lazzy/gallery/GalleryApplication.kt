@@ -2,6 +2,7 @@ package com.lazzy.gallery
 
 import android.app.Application
 import android.content.ComponentCallbacks2
+import android.content.Context
 import android.content.res.Configuration
 import android.os.Build
 import coil.ImageLoader
@@ -52,10 +53,14 @@ class GalleryApplication : Application(), ImageLoaderFactory, ComponentCallbacks
     }
 
     override fun newImageLoader(): ImageLoader {
+        val activityManager = getSystemService(Context.ACTIVITY_SERVICE) as? android.app.ActivityManager
+        val memoryClassMb = activityManager?.memoryClass ?: 256
+        val cachePercent = if (memoryClassMb >= 256) 0.35 else 0.22
+
         return ImageLoader.Builder(this)
             .memoryCache {
                 MemoryCache.Builder(this)
-                    .maxSizePercent(0.25)
+                    .maxSizePercent(cachePercent)
                     .build()
             }
             .diskCache {

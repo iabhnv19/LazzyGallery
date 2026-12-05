@@ -1266,6 +1266,7 @@ class MediaRepository(context: Context) {
             val decodeOptions = android.graphics.BitmapFactory.Options().apply {
                 inSampleSize = sampleSize
                 inPreferredConfig = android.graphics.Bitmap.Config.ARGB_8888
+                inMutable = true
             }
             context.contentResolver.openInputStream(uri)?.use { stream ->
                 android.graphics.BitmapFactory.decodeStream(stream, null, decodeOptions)

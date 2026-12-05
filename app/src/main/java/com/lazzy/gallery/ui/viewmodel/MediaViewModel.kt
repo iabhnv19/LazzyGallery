@@ -2,6 +2,7 @@ package com.lazzy.gallery.ui.viewmodel
 
 import android.app.PendingIntent
 import android.net.Uri
+import androidx.compose.runtime.Immutable
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.paging.PagingData
@@ -20,6 +21,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.conflate
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.stateIn
@@ -28,12 +31,14 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
+@Immutable
 data class OcrStatus(
     val indexedCount: Int = 0,
     val totalCount: Int = 0,
     val isScanning: Boolean = false
 )
 
+@Immutable
 data class DuplicateStatus(
     val scannedCount: Int = 0,
     val totalCount: Int = 0,
@@ -266,6 +271,8 @@ class MediaViewModel(private val repository: MediaRepository) : ViewModel() {
         }
     }
     .flowOn(Dispatchers.Default)
+    .conflate()
+    .distinctUntilChanged()
     .stateIn(
         viewModelScope,
         SharingStarted.WhileSubscribed(5_000),
