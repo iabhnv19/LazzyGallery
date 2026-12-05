@@ -46,6 +46,7 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -271,11 +272,31 @@ fun SearchScreen(
                     modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp)
                 ) {
                     items(categories) { category ->
+                        val isSelected = selectedCategory == category
                         FilterChip(
-                            selected = selectedCategory == category,
-                            onClick = { selectedCategory = if (selectedCategory == category) "All" else category },
-                            label = { Text(category, style = MaterialTheme.typography.labelMedium) },
-                            shape = RoundedCornerShape(20.dp)
+                            selected = isSelected,
+                            onClick = { selectedCategory = if (isSelected) "All" else category },
+                            label = {
+                                Text(
+                                    text = category,
+                                    style = MaterialTheme.typography.labelMedium.copy(
+                                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
+                                    )
+                                )
+                            },
+                            shape = RoundedCornerShape(20.dp),
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = MaterialTheme.colorScheme.primary,
+                                selectedLabelColor = MaterialTheme.colorScheme.onPrimary,
+                                containerColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.6f),
+                                labelColor = MaterialTheme.colorScheme.onSurface
+                            ),
+                            border = FilterChipDefaults.filterChipBorder(
+                                enabled = true,
+                                selected = isSelected,
+                                borderColor = Color.Transparent,
+                                selectedBorderColor = MaterialTheme.colorScheme.primary
+                            )
                         )
                     }
                 }
