@@ -10,6 +10,7 @@ import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.gestures.scrollBy
+import androidx.paging.compose.collectAsLazyPagingItems
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
@@ -18,7 +19,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -93,7 +93,7 @@ fun RecentPhotosScreen(
     onMediaClick: (Long) -> Unit,
     onIntentSenderRequest: (PendingIntent) -> Unit
 ) {
-    val mediaItems by viewModel.mediaItems.collectAsState()
+    val pagedMediaItems = viewModel.pagedMediaItems.collectAsLazyPagingItems()
     val isInitialLoadComplete by viewModel.isInitialLoadComplete.collectAsState()
     val selectedIds by viewModel.selectedIds.collectAsState()
     val isSelectionMode by viewModel.isSelectionMode.collectAsState()
@@ -204,7 +204,7 @@ fun RecentPhotosScreen(
                 Box(
                     modifier = Modifier.fillMaxSize()
             ) {
-                if (mediaItems.isEmpty()) {
+                if (pagedMediaItems.itemCount == 0) {
                     if (isInitialLoadComplete) {
                         Box(
                             modifier = Modifier.fillMaxSize(),
@@ -223,7 +223,7 @@ fun RecentPhotosScreen(
 
                     LaunchedEffect(currentViewedId) {
                         currentViewedId?.let { id ->
-                            val index = mediaItems.indexOfFirst { it.id == id }
+                            val index = (0 until pagedMediaItems.itemCount).firstOrNull { pagedMediaItems[it]?.id == id } ?: -1
                             if (index >= 0) {
                                 gridState.scrollToItem(index)
                             }
@@ -239,7 +239,7 @@ fun RecentPhotosScreen(
                                         if (dragStartIndex >= 0) {
                                             val start = min(dragStartIndex, idx)
                                             val end = max(dragStartIndex, idx)
-                                            val rangeIds = (start..end).mapNotNull { mediaItems.getOrNull(it)?.id }.toSet()
+                                            val rangeIds = (start..end).mapNotNull { pagedMediaItems[it]?.id }.toSet()
                                             val updated = if (isSelectingRange) {
                                                 initialSelectedIdsOnDrag + rangeIds
                                             } else {
@@ -293,7 +293,7 @@ fun RecentPhotosScreen(
                                         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                         dragStartIndex = startIdx
                                         initialSelectedIdsOnDrag = viewModel.selectedIds.value
-                                        val startItem = mediaItems.getOrNull(startIdx)
+                                        val startItem = pagedMediaItems[startIdx]
                                         if (startItem != null) {
                                             val willSelect = !initialSelectedIdsOnDrag.contains(startItem.id)
                                             isSelectingRange = willSelect
@@ -321,7 +321,7 @@ fun RecentPhotosScreen(
                                             if (currentIdx != null) {
                                                 val start = min(startIdx, currentIdx)
                                                 val end = max(startIdx, currentIdx)
-                                                val rangeIds = (start..end).mapNotNull { mediaItems.getOrNull(it)?.id }.toSet()
+                                                val rangeIds = (start..end).mapNotNull { pagedMediaItems[it]?.id }.toSet()
                                                 val newSelection = if (isSelectingRange) {
                                                     initialSelectedIdsOnDrag + rangeIds
                                                 } else {
@@ -402,10 +402,11 @@ fun RecentPhotosScreen(
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         items(
-                            mediaItems,
-                            key = { it.id },
-                            contentType = { if (it.isVideo) "video_thumbnail" else "photo_thumbnail" }
-                        ) { item ->
+                            count = pagedMediaItems.itemCount,
+                            key = { index -> pagedMediaItems[index]?.id ?: index },
+                            contentType = { index -> if (pagedMediaItems[index]?.isVideo == true) "video_thumbnail" else "photo_thumbnail" }
+                        ) { index ->
+                            val item = pagedMediaItems[index] ?: return@items
                             val isSelected = selectedIds.contains(item.id)
                             val onClick = remember(item.id, isSelectionMode) {
                                 {
