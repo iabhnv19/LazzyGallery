@@ -62,6 +62,9 @@ interface MediaDao {
     @Query("SELECT uriString FROM media_index WHERE id IN (:ids)")
     suspend fun getUriStringsByIds(ids: List<Long>): List<String>
 
+    @Query("SELECT * FROM media_index WHERE id = :id LIMIT 1")
+    suspend fun getMediaById(id: Long): MediaEntity?
+
     @Query("SELECT * FROM media_index WHERE isTrashed = 1 ORDER BY dateAdded DESC")
     suspend fun getTrashedMedia(): List<MediaEntity>
 

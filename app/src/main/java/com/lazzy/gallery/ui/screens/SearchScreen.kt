@@ -16,10 +16,12 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Close
@@ -28,6 +30,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -70,6 +73,7 @@ fun SearchScreen(
     onMediaClick: (Long) -> Unit
 ) {
     var searchQuery by remember { mutableStateOf("") }
+    var selectedCategory by remember { mutableStateOf("All") }
     var isSearchActive by remember { mutableStateOf(false) }
 
     val focusRequester = remember { FocusRequester() }
@@ -82,7 +86,7 @@ fun SearchScreen(
         viewModel.loadOcrStatus()
     }
 
-    val isSearchActiveOrNotEmpty = isSearchActive || searchQuery.isNotEmpty()
+    val isSearchActiveOrNotEmpty = isSearchActive || searchQuery.isNotEmpty() || selectedCategory != "All"
 
     LaunchedEffect(isSearchActive) {
         if (isSearchActive) {
@@ -90,11 +94,35 @@ fun SearchScreen(
         }
     }
 
-    val filteredItems = remember(searchQuery, mediaItems) {
+    val filteredItems = remember(searchQuery, selectedCategory, mediaItems) {
+        var list = mediaItems
+
+        list = when (selectedCategory) {
+            "Documents & Receipts" -> list.filter { item ->
+                val text = (item.ocrText ?: "") + " " + item.displayName + " " + item.albumName
+                text.contains("receipt", ignoreCase = true) ||
+                        text.contains("invoice", ignoreCase = true) ||
+                        text.contains("total", ignoreCase = true) ||
+                        text.contains("document", ignoreCase = true) ||
+                        text.contains("id", ignoreCase = true) ||
+                        text.contains("card", ignoreCase = true) ||
+                        text.contains("bill", ignoreCase = true)
+            }
+            "Screenshots" -> list.filter { item ->
+                item.albumName.contains("screenshot", ignoreCase = true) ||
+                        item.displayName.contains("screenshot", ignoreCase = true)
+            }
+            "Has Text" -> list.filter { item ->
+                !item.ocrText.isNullOrBlank()
+            }
+            "Videos" -> list.filter { it.isVideo }
+            else -> list
+        }
+
         if (searchQuery.isBlank()) {
-            emptyList()
+            if (selectedCategory == "All") emptyList() else list
         } else {
-            mediaItems.filter { item ->
+            list.filter { item ->
                 item.displayName.contains(searchQuery, ignoreCase = true) ||
                         item.albumName.contains(searchQuery, ignoreCase = true) ||
                         item.mimeType.contains(searchQuery, ignoreCase = true) ||
@@ -208,7 +236,23 @@ fun SearchScreen(
                     )
                 }
 
-                Spacer(modifier = Modifier.height(16.dp))
+                val categories = listOf("All", "Documents & Receipts", "Screenshots", "Has Text", "Videos")
+                LazyRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    contentPadding = PaddingValues(horizontal = animatedHorizontalPadding),
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp)
+                ) {
+                    items(categories) { category ->
+                        FilterChip(
+                            selected = selectedCategory == category,
+                            onClick = { selectedCategory = category },
+                            label = { Text(category, style = MaterialTheme.typography.labelMedium) },
+                            shape = RoundedCornerShape(20.dp)
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(8.dp))
 
                 Box(
                     modifier = Modifier

@@ -1213,6 +1213,41 @@ class MediaRepository(context: Context) {
         } catch (_: Exception) { }
     }
 
+    suspend fun extractTextFromMedia(mediaId: Long, uri: Uri): String = withContext(Dispatchers.IO) {
+        val cachedEntity = try { mediaDao.getMediaById(mediaId) } catch (_: Exception) { null }
+        if (cachedEntity != null && !cachedEntity.ocrText.isNullOrBlank()) {
+            return@withContext cachedEntity.ocrText
+        }
+
+        try {
+            val recognizer = com.google.mlkit.vision.text.TextRecognition.getClient(
+                com.google.mlkit.vision.text.latin.TextRecognizerOptions.DEFAULT_OPTIONS
+            )
+            var bitmap: android.graphics.Bitmap? = null
+            try {
+                context.contentResolver.openFileDescriptor(uri, "r")?.use { pfd ->
+                    val preprocessedBytes = RustBridge.nativePreprocessOcr(pfd.fd)
+                    if (preprocessedBytes != null && preprocessedBytes.isNotEmpty()) {
+                        bitmap = android.graphics.BitmapFactory.decodeByteArray(preprocessedBytes, 0, preprocessedBytes.size)
+                    }
+                }
+            } catch (_: Exception) { }
+
+            val resolvedBitmap = bitmap ?: loadDownscaledBitmap(context, uri, 1024)
+
+            if (resolvedBitmap != null) {
+                val image = com.google.mlkit.vision.common.InputImage.fromBitmap(resolvedBitmap, 0)
+                val result = recognizer.process(image).awaitText().text.trim()
+                if (mediaId > 0L) {
+                    try { mediaDao.updateOcrText(mediaId, result) } catch (_: Exception) { }
+                }
+                return@withContext result
+            }
+        } catch (_: Exception) { }
+
+        ""
+    }
+
     private fun loadDownscaledBitmap(context: Context, uri: Uri, maxDimension: Int): android.graphics.Bitmap? {
         return try {
             val options = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }

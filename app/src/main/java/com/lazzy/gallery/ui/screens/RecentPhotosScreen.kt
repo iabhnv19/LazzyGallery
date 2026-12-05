@@ -4,8 +4,11 @@ import android.app.PendingIntent
 import androidx.compose.animation.AnimatedVisibilityScope
 import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.animation.SharedTransitionScope
+import androidx.compose.animation.core.animateIntAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -355,14 +358,41 @@ fun RecentPhotosScreen(
                                 }
                             }
                     } else {
+                        var pinchScale by remember { mutableFloatStateOf(1f) }
                         Modifier
                             .fillMaxSize()
                             .padding(horizontal = 8.dp)
+                            .pointerInput(libraryColumns) {
+                                detectTransformGestures { _, _, zoom, _ ->
+                                    pinchScale *= zoom
+                                    if (pinchScale > 1.35f) {
+                                        val newColumns = (libraryColumns - 1).coerceIn(2, 6)
+                                        if (newColumns != libraryColumns) {
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            viewModel.setLibraryColumns(newColumns)
+                                        }
+                                        pinchScale = 1f
+                                    } else if (pinchScale < 0.72f) {
+                                        val newColumns = (libraryColumns + 1).coerceIn(2, 6)
+                                        if (newColumns != libraryColumns) {
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            viewModel.setLibraryColumns(newColumns)
+                                        }
+                                        pinchScale = 1f
+                                    }
+                                }
+                            }
                     }
+
+                    val animatedColumns by animateIntAsState(
+                        targetValue = libraryColumns,
+                        animationSpec = spring(dampingRatio = 0.8f, stiffness = 400f),
+                        label = "ColumnsAnim"
+                    )
 
                     LazyVerticalGrid(
                         state = gridState,
-                        columns = GridCells.Fixed(libraryColumns),
+                        columns = GridCells.Fixed(animatedColumns),
                         modifier = gridModifier,
                         contentPadding = PaddingValues(
                             top = 16.dp,

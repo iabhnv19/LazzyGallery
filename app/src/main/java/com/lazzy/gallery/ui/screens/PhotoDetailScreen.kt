@@ -2,10 +2,15 @@ package com.lazzy.gallery.ui.screens
 
 import android.app.Activity
 import android.app.PendingIntent
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.BitmapRegionDecoder
+import android.net.Uri
 import android.os.Build
+import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.AnimatedVisibilityScope
 import androidx.compose.animation.BoundsTransform
@@ -64,6 +69,7 @@ import androidx.compose.material.icons.filled.Print
 import androidx.compose.material.icons.filled.RotateRight
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Slideshow
+import androidx.compose.material.icons.filled.TextFields
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.filled.Wallpaper
 import androidx.compose.material3.AlertDialog
@@ -85,6 +91,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -111,6 +118,7 @@ import coil.request.CachePolicy
 import coil.request.ImageRequest
 import com.lazzy.gallery.data.ExifMetadata
 import com.lazzy.gallery.data.MediaModel
+import com.lazzy.gallery.data.MotionPhotoHelper
 import com.lazzy.gallery.ui.components.DeleteActionBottomSheet
 import com.lazzy.gallery.ui.components.ExifInfoInlinePanel
 import com.lazzy.gallery.ui.components.VideoPlayerView
@@ -118,7 +126,9 @@ import com.lazzy.gallery.ui.components.softDropShadow
 import com.lazzy.gallery.ui.viewmodel.MediaViewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
 import android.graphics.Rect as AndroidRect
 
 @OptIn(ExperimentalFoundationApi::class, ExperimentalSharedTransitionApi::class)
@@ -186,6 +196,17 @@ fun PhotoDetailScreen(
     var isAmbientLoaded by remember { mutableStateOf(false) }
     var isSlideshowActive by remember { mutableStateOf(false) }
 
+    var showOcrSheet by remember { mutableStateOf(false) }
+    var ocrText by remember { mutableStateOf("") }
+    var isOcrLoading by remember { mutableStateOf(false) }
+
+    var isMotionPhoto by remember { mutableStateOf(false) }
+    var motionVideoFile by remember { mutableStateOf<File?>(null) }
+    var isHoldingMotionVideo by remember { mutableStateOf(false) }
+
+    val context = LocalContext.current
+    val coroutineScope = rememberCoroutineScope()
+
     val exifAnimProgress by animateFloatAsState(
         targetValue = if (showExifSheet) 1f else 0f,
         animationSpec = spring(dampingRatio = 0.85f, stiffness = Spring.StiffnessMediumLow),
@@ -212,9 +233,24 @@ fun PhotoDetailScreen(
     LaunchedEffect(currentMedia.id) {
         viewModel.setCurrentViewedMediaId(currentMedia.id)
         isAmbientLoaded = false
+        isMotionPhoto = false
+        motionVideoFile = null
+        isHoldingMotionVideo = false
+        ocrText = ""
+
         delay(400)
         isAmbientLoaded = true
         rotationAngle = 0f
+
+        if (!currentMedia.isVideo) {
+            coroutineScope.launch {
+                val isMotion = MotionPhotoHelper.isMotionPhoto(context, currentMedia.uri)
+                isMotionPhoto = isMotion
+                if (isMotion) {
+                    motionVideoFile = MotionPhotoHelper.getMotionVideoFile(context, currentMedia.uri)
+                }
+            }
+        }
     }
 
     LaunchedEffect(isSlideshowActive, pagerState.currentPage) {
@@ -391,15 +427,29 @@ fun PhotoDetailScreen(
                 )
             } else {
                 val isCurrent = media.id == currentMedia.id
-                ZoomableImageViewer(
-                    media = media,
-                    isCurrentPage = page == pagerState.currentPage,
-                    rotationAngle = if (page == pagerState.currentPage) rotationAngle else 0f,
-                    sharedTransitionScope = if (isCurrent) sharedTransitionScope else null,
-                    animatedVisibilityScope = if (isCurrent) animatedVisibilityScope else null,
-                    onZoomChanged = { isImageZoomed = it },
-                    onToggleControls = { showControls = !showControls }
-                )
+                Box(modifier = Modifier.fillMaxSize()) {
+                    ZoomableImageViewer(
+                        media = media,
+                        isCurrentPage = page == pagerState.currentPage,
+                        rotationAngle = if (page == pagerState.currentPage) rotationAngle else 0f,
+                        isMotionPhoto = isCurrent && isMotionPhoto,
+                        hasMotionVideo = motionVideoFile != null,
+                        onHoldingMotionChanged = { isHoldingMotionVideo = it },
+                        sharedTransitionScope = if (isCurrent) sharedTransitionScope else null,
+                        animatedVisibilityScope = if (isCurrent) animatedVisibilityScope else null,
+                        onZoomChanged = { isImageZoomed = it },
+                        onToggleControls = { showControls = !showControls }
+                    )
+
+                    if (isCurrent && isMotionPhoto && motionVideoFile != null && isHoldingMotionVideo) {
+                        VideoPlayerView(
+                            uri = Uri.fromFile(motionVideoFile!!),
+                            showControls = false,
+                            onToggleControls = { },
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
+                }
             }
         }
 
@@ -475,8 +525,22 @@ fun PhotoDetailScreen(
                             color = Color.White,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.padding(start = 2.dp, end = 10.dp)
+                            modifier = Modifier.padding(start = 2.dp, end = 4.dp)
                         )
+                        if (isMotionPhoto) {
+                            Surface(
+                                shape = CircleShape,
+                                color = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.padding(end = 6.dp)
+                            ) {
+                                Text(
+                                    text = "MOTION",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold, fontSize = 9.sp),
+                                    color = MaterialTheme.colorScheme.onPrimary,
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                )
+                            }
+                        }
                     }
                 }
 
@@ -502,6 +566,26 @@ fun PhotoDetailScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(2.dp)
                     ) {
+                        if (!currentMedia.isVideo) {
+                            IconButton(
+                                onClick = {
+                                    showOcrSheet = true
+                                    isOcrLoading = true
+                                    viewModel.extractTextForMedia(currentMedia) { text ->
+                                        ocrText = text
+                                        isOcrLoading = false
+                                    }
+                                },
+                                modifier = Modifier.size(38.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.TextFields,
+                                    contentDescription = "Extract Text",
+                                    modifier = Modifier.size(20.dp),
+                                    tint = Color.White
+                                )
+                            }
+                        }
                         IconButton(
                             onClick = { rotationAngle = (rotationAngle + 90f) % 360f },
                             modifier = Modifier.size(38.dp)
@@ -677,6 +761,14 @@ fun PhotoDetailScreen(
                 )
             }
         }
+
+        if (showOcrSheet) {
+            OcrTextBottomSheet(
+                extractedText = ocrText,
+                isLoading = isOcrLoading,
+                onDismissRequest = { showOcrSheet = false }
+            )
+        }
     }
 }
 
@@ -693,6 +785,9 @@ fun ZoomableImageViewer(
     media: MediaModel,
     isCurrentPage: Boolean = true,
     rotationAngle: Float = 0f,
+    isMotionPhoto: Boolean = false,
+    hasMotionVideo: Boolean = false,
+    onHoldingMotionChanged: (Boolean) -> Unit = {},
     sharedTransitionScope: SharedTransitionScope? = null,
     animatedVisibilityScope: AnimatedVisibilityScope? = null,
     onZoomChanged: (Boolean) -> Unit = {},
@@ -730,7 +825,7 @@ fun ZoomableImageViewer(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .pointerInput(media.id) {
+            .pointerInput(media.id, isMotionPhoto, hasMotionVideo) {
                 detectTapGestures(
                     onTap = { onToggleControls() },
                     onDoubleTap = {
@@ -739,6 +834,16 @@ fun ZoomableImageViewer(
                             offset = Offset.Zero
                         } else {
                             scale = 3f
+                        }
+                    },
+                    onPress = {
+                        if (isMotionPhoto && hasMotionVideo) {
+                            onHoldingMotionChanged(true)
+                            try {
+                                tryAwaitRelease()
+                            } finally {
+                                onHoldingMotionChanged(false)
+                            }
                         }
                     }
                 )
@@ -882,6 +987,100 @@ private fun BottomSheetMenuItem(
                 ),
                 color = Color.White
             )
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun OcrTextBottomSheet(
+    extractedText: String,
+    isLoading: Boolean,
+    onDismissRequest: () -> Unit
+) {
+    val context = LocalContext.current
+    ModalBottomSheet(
+        onDismissRequest = onDismissRequest,
+        shape = RoundedCornerShape(topStart = 32.dp, topEnd = 32.dp),
+        containerColor = Color(0xFF18181C),
+        contentColor = Color.White,
+        scrimColor = Color.Black.copy(alpha = 0.6f)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 24.dp, vertical = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Extracted Text (OCR)",
+                    style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+                    color = Color.White
+                )
+                if (extractedText.isNotBlank()) {
+                    TextButton(
+                        onClick = {
+                            val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                            val clip = ClipData.newPlainText("Photo Text", extractedText)
+                            clipboard.setPrimaryClip(clip)
+                            Toast.makeText(context, "Text copied to clipboard!", Toast.LENGTH_SHORT).show()
+                            onDismissRequest()
+                        }
+                    ) {
+                        Icon(Icons.Default.ContentCopy, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("Copy All", color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+
+            if (isLoading) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(150.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
+                        Text("Scanning text from photo...", color = Color.White.copy(alpha = 0.8f))
+                    }
+                }
+            } else if (extractedText.isBlank()) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(120.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text("No readable text found in this photo.", color = Color.White.copy(alpha = 0.6f))
+                }
+            } else {
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = Color.White.copy(alpha = 0.08f),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    OutlinedTextField(
+                        value = extractedText,
+                        onValueChange = {},
+                        readOnly = true,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(8.dp),
+                        textStyle = MaterialTheme.typography.bodyLarge.copy(color = Color.White)
+                    )
+                }
+            }
+            Spacer(modifier = Modifier.height(24.dp))
         }
     }
 }

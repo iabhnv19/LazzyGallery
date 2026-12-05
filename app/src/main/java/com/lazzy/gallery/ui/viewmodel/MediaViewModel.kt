@@ -206,6 +206,15 @@ class MediaViewModel(private val repository: MediaRepository) : ViewModel() {
         }
     }
 
+    fun extractTextForMedia(mediaModel: MediaModel, onResult: (String) -> Unit) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val text = repository.extractTextFromMedia(mediaModel.id, mediaModel.uri)
+            withContext(Dispatchers.Main) {
+                onResult(text)
+            }
+        }
+    }
+
     private val _duplicateStatus = MutableStateFlow(DuplicateStatus())
     val duplicateStatus: StateFlow<DuplicateStatus> = _duplicateStatus
 
