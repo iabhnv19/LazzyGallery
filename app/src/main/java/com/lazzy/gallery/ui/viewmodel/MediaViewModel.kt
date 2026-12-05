@@ -244,8 +244,8 @@ class MediaViewModel(private val repository: MediaRepository) : ViewModel() {
     private val _isScanningFaces = MutableStateFlow(false)
     val isScanningFaces: StateFlow<Boolean> = _isScanningFaces
 
-    fun scanFaces() {
-        if (_isScanningFaces.value) return
+    fun scanFaces(force: Boolean = false) {
+        if (_isScanningFaces.value || (!force && _faceClusters.value.isNotEmpty())) return
         viewModelScope.launch(Dispatchers.IO) {
             _isScanningFaces.value = true
             val results = repository.scanFacesForMedia(30)
