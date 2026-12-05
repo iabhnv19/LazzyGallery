@@ -30,6 +30,14 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.layout.ContentScale
 import coil.compose.AsyncImage
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.CopyAll
+import androidx.compose.material.icons.filled.Description
+import androidx.compose.material.icons.filled.Face
+import androidx.compose.material.icons.filled.Pets
+import androidx.compose.material.icons.filled.Restaurant
+import androidx.compose.material.icons.filled.Smartphone
+import androidx.compose.material.icons.filled.Terrain
+import androidx.compose.material.icons.filled.TextFields
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material3.Button
@@ -62,7 +70,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -81,6 +91,7 @@ fun SearchScreen(
     var searchQuery by remember { mutableStateOf("") }
     var selectedCategory by remember { mutableStateOf("All") }
     var isSearchActive by remember { mutableStateOf(false) }
+    val isDarkMode by viewModel.isDarkMode.collectAsState()
 
     val focusRequester = remember { FocusRequester() }
     val focusManager = LocalFocusManager.current
@@ -331,35 +342,56 @@ fun SearchScreen(
                         Text(
                             text = "AI Smart Categories",
                             style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                            color = MaterialTheme.colorScheme.onSurface,
                             modifier = Modifier.align(Alignment.Start)
                         )
                         Spacer(modifier = Modifier.height(10.dp))
 
-                        val smartCategories = listOf("Pets", "Food", "Documents & Receipts", "Nature", "Screenshots", "Selfies")
                         LazyVerticalGrid(
                             columns = GridCells.Fixed(2),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(210.dp),
+                                .height(220.dp),
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                             verticalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
-                            items(smartCategories) { category ->
+                            items(SmartCategorySpecs) { spec ->
+                                val bgColor = if (isDarkMode) spec.darkBg else spec.lightBg
+                                val textColor = if (isDarkMode) spec.darkText else spec.lightText
                                 Surface(
-                                    onClick = { selectedCategory = category },
-                                    shape = RoundedCornerShape(20.dp),
-                                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                                    modifier = Modifier.fillMaxWidth().height(90.dp)
+                                    onClick = { selectedCategory = if (spec.title == "Documents") "Documents & Receipts" else spec.title },
+                                    shape = RoundedCornerShape(22.dp),
+                                    color = bgColor,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(95.dp)
                                 ) {
-                                    Box(
-                                        modifier = Modifier.fillMaxSize().padding(16.dp),
-                                        contentAlignment = Alignment.BottomStart
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
                                     ) {
                                         Text(
-                                            text = category,
-                                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                                            color = MaterialTheme.colorScheme.onSurface
+                                            text = spec.title,
+                                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                                            color = textColor
                                         )
+                                        Box(
+                                            modifier = Modifier
+                                                .size(38.dp)
+                                                .clip(CircleShape)
+                                                .background(textColor.copy(alpha = 0.18f)),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Icon(
+                                                imageVector = spec.icon,
+                                                contentDescription = spec.title,
+                                                tint = textColor,
+                                                modifier = Modifier.size(20.dp)
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -367,31 +399,10 @@ fun SearchScreen(
 
                         Spacer(modifier = Modifier.height(20.dp))
 
-                        Icon(
-                            imageVector = Icons.Outlined.Search,
-                            contentDescription = null,
-                            modifier = Modifier.size(56.dp),
-                            tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.6f)
-                        )
-                        Spacer(modifier = Modifier.height(16.dp))
-                        Text(
-                            text = "Search your media",
-                            style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
-                        Spacer(modifier = Modifier.height(6.dp))
-                        Text(
-                            text = "Find photos, videos, albums, or text inside photos",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-
-                        Spacer(modifier = Modifier.height(24.dp))
-
                         Card(
                             shape = RoundedCornerShape(24.dp),
                             colors = CardDefaults.cardColors(
-                                containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
+                                containerColor = if (isDarkMode) Color(0xFF1E2638) else Color(0xFFEEF2FF)
                             ),
                             modifier = Modifier.fillMaxWidth()
                         ) {
@@ -399,11 +410,22 @@ fun SearchScreen(
                                 modifier = Modifier.padding(20.dp),
                                 horizontalAlignment = Alignment.CenterHorizontally
                             ) {
-                                Text(
-                                    text = "Photo Text Search (OCR)",
-                                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                                    color = MaterialTheme.colorScheme.onSurface
-                                )
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.TextFields,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(22.dp)
+                                    )
+                                    Text(
+                                        text = "Photo Text Search (OCR)",
+                                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                }
                                 Spacer(modifier = Modifier.height(6.dp))
                                 Text(
                                     text = if (ocrStatus.isScanning) {
@@ -463,7 +485,7 @@ fun SearchScreen(
                         Card(
                             shape = RoundedCornerShape(24.dp),
                             colors = CardDefaults.cardColors(
-                                containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
+                                containerColor = if (isDarkMode) Color(0xFF132E2B) else Color(0xFFE6FFFA)
                             ),
                             modifier = Modifier.fillMaxWidth()
                         ) {
@@ -471,11 +493,22 @@ fun SearchScreen(
                                 modifier = Modifier.padding(20.dp),
                                 horizontalAlignment = Alignment.CenterHorizontally
                             ) {
-                                Text(
-                                    text = "Duplicate Photo Finder (Rust Native)",
-                                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                                    color = MaterialTheme.colorScheme.onSurface
-                                )
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.CopyAll,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(22.dp)
+                                    )
+                                    Text(
+                                        text = "Duplicate Photo Finder (Rust Native)",
+                                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                }
                                 Spacer(modifier = Modifier.height(6.dp))
                                 Text(
                                     text = if (duplicateStatus.isScanning) {
@@ -618,3 +651,21 @@ fun SearchScreen(
         }
     }
 }
+
+private data class SmartCategorySpec(
+    val title: String,
+    val icon: ImageVector,
+    val lightBg: Color,
+    val darkBg: Color,
+    val lightText: Color,
+    val darkText: Color
+)
+
+private val SmartCategorySpecs = listOf(
+    SmartCategorySpec("Pets", Icons.Default.Pets, Color(0xFFFFF3E0), Color(0xFF3E2723), Color(0xFFE65100), Color(0xFFFFCC80)),
+    SmartCategorySpec("Food", Icons.Default.Restaurant, Color(0xFFFBE9E7), Color(0xFF4E1A0C), Color(0xFFD84315), Color(0xFFFFAB91)),
+    SmartCategorySpec("Documents", Icons.Default.Description, Color(0xFFE0F7FA), Color(0xFF00363A), Color(0xFF00838F), Color(0xFF80DEEA)),
+    SmartCategorySpec("Nature", Icons.Default.Terrain, Color(0xFFE8F5E9), Color(0xFF1B3E20), Color(0xFF2E7D32), Color(0xFFA5D6A7)),
+    SmartCategorySpec("Screenshots", Icons.Default.Smartphone, Color(0xFFF3E5F5), Color(0xFF311B92), Color(0xFF6A1B9A), Color(0xFFE1BEE7)),
+    SmartCategorySpec("Selfies", Icons.Default.Face, Color(0xFFFCE4EC), Color(0xFF4A1228), Color(0xFFC2185B), Color(0xFFF8BBD0))
+)
