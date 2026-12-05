@@ -15,6 +15,11 @@ import kotlin.coroutines.resume
 
 object FaceDetectionHelper {
 
+    private val PETS_REGEX = Regex("""\b(dog|dogs|cat|cats|pet|pets|puppy|puppies|kitten|kittens|animal|animals)\b""", RegexOption.IGNORE_CASE)
+    private val FOOD_REGEX = Regex("""\b(food|restaurant|menu|cafe|dish|dishes|meal|meals|lunch|dinner|breakfast|coffee|pizza|burger)\b""", RegexOption.IGNORE_CASE)
+    private val DOCS_REGEX = Regex("""\b(receipt|receipts|invoice|invoices|bill|bills|total|document|documents|id|passport|tax|exam|test|question|answer|marks)\b""", RegexOption.IGNORE_CASE)
+    private val NATURE_REGEX = Regex("""\b(nature|sunset|sunrises|mountain|mountains|beach|beaches|forest|flower|flowers|sky|tree|trees)\b""", RegexOption.IGNORE_CASE)
+
     /**
      * Detects faces in the given media image Uri using ML Kit Face Detection.
      * Returns a list of bounding boxes for detected faces.
@@ -47,31 +52,18 @@ object FaceDetectionHelper {
     }
 
     /**
-     * Categorizes a media item into an intelligent smart category.
+     * Categorizes a media item into an intelligent smart category using word-boundary regexes.
      */
     fun categorizeMedia(media: MediaModel): String {
-        val text = ((media.ocrText ?: "") + " " + media.displayName + " " + media.albumName).lowercase()
+        val text = (media.ocrText ?: "") + " " + media.displayName + " " + media.albumName
 
         return when {
-            text.contains("receipt") || text.contains("invoice") || text.contains("bill") ||
-            text.contains("total") || text.contains("document") || text.contains("id") ||
-            text.contains("card") || text.contains("tax") -> "Documents & Receipts"
-
-            text.contains("screenshot") -> "Screenshots"
-
-            text.contains("dog") || text.contains("cat") || text.contains("pet") ||
-            text.contains("animal") || text.contains("puppy") || text.contains("kitten") -> "Pets"
-
-            text.contains("food") || text.contains("restaurant") || text.contains("menu") ||
-            text.contains("cafe") || text.contains("dish") || text.contains("meal") ||
-            text.contains("lunch") || text.contains("dinner") || text.contains("coffee") -> "Food"
-
-            text.contains("nature") || text.contains("sunset") || text.contains("mountain") ||
-            text.contains("beach") || text.contains("forest") || text.contains("flower") ||
-            text.contains("sky") -> "Nature"
-
-            media.width > 0 && media.height > 0 && media.height > media.width * 1.3 -> "Selfies"
-
+            DOCS_REGEX.containsMatchIn(text) -> "Documents & Receipts"
+            text.contains("screenshot", ignoreCase = true) -> "Screenshots"
+            PETS_REGEX.containsMatchIn(text) -> "Pets"
+            FOOD_REGEX.containsMatchIn(text) -> "Food"
+            NATURE_REGEX.containsMatchIn(text) -> "Nature"
+            media.width > 0 && media.height > 0 && media.height > (media.width * 1.3f) -> "Selfies"
             else -> "Other"
         }
     }

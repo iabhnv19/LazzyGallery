@@ -355,50 +355,53 @@ fun SearchScreen(
                         )
                         Spacer(modifier = Modifier.height(10.dp))
 
-                        LazyVerticalGrid(
-                            columns = GridCells.Fixed(2),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(220.dp),
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
                             verticalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
-                            items(SmartCategorySpecs) { spec ->
-                                val bgColor = if (isDarkMode) spec.darkBg else spec.lightBg
-                                val textColor = if (isDarkMode) spec.darkText else spec.lightText
-                                Surface(
-                                    onClick = { selectedCategory = if (spec.title == "Documents") "Documents & Receipts" else spec.title },
-                                    shape = RoundedCornerShape(22.dp),
-                                    color = bgColor,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(95.dp)
+                            SmartCategorySpecs.chunked(2).forEach { rowSpecs ->
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
                                 ) {
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxSize()
-                                            .padding(horizontal = 16.dp, vertical = 12.dp),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Text(
-                                            text = spec.title,
-                                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                                            color = textColor
-                                        )
-                                        Box(
+                                    rowSpecs.forEach { spec ->
+                                        val bgColor = if (isDarkMode) spec.darkBg else spec.lightBg
+                                        val textColor = if (isDarkMode) spec.darkText else spec.lightText
+                                        Surface(
+                                            onClick = { selectedCategory = if (spec.title == "Documents") "Documents & Receipts" else spec.title },
+                                            shape = RoundedCornerShape(22.dp),
+                                            color = bgColor,
                                             modifier = Modifier
-                                                .size(38.dp)
-                                                .clip(CircleShape)
-                                                .background(textColor.copy(alpha = 0.18f)),
-                                            contentAlignment = Alignment.Center
+                                                .weight(1f)
+                                                .height(95.dp)
                                         ) {
-                                            Icon(
-                                                imageVector = spec.icon,
-                                                contentDescription = spec.title,
-                                                tint = textColor,
-                                                modifier = Modifier.size(20.dp)
-                                            )
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxSize()
+                                                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Text(
+                                                    text = spec.title,
+                                                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                                                    color = textColor
+                                                )
+                                                Box(
+                                                    modifier = Modifier
+                                                        .size(38.dp)
+                                                        .clip(CircleShape)
+                                                        .background(textColor.copy(alpha = 0.18f)),
+                                                    contentAlignment = Alignment.Center
+                                                ) {
+                                                    Icon(
+                                                        imageVector = spec.icon,
+                                                        contentDescription = spec.title,
+                                                        tint = textColor,
+                                                        modifier = Modifier.size(20.dp)
+                                                    )
+                                                }
+                                            }
                                         }
                                     }
                                 }
@@ -606,6 +609,7 @@ fun SearchScreen(
                                 Spacer(modifier = Modifier.height(8.dp))
                             }
                         }
+                        Spacer(modifier = Modifier.height(140.dp))
                     }
                 } else if (filteredItems.isEmpty()) {
                     Box(
