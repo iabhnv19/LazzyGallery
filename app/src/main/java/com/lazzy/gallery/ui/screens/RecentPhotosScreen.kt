@@ -40,6 +40,7 @@ import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -47,6 +48,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import coil.request.CachePolicy
+import coil.request.ImageRequest
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -55,6 +58,7 @@ import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -62,6 +66,7 @@ import androidx.compose.ui.unit.sp
 import com.lazzy.gallery.ui.components.ExpressiveSortDropdownMenu
 import com.lazzy.gallery.ui.components.MediaGridThumbnail
 import com.lazzy.gallery.ui.viewmodel.MediaViewModel
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -94,6 +99,7 @@ fun RecentPhotosScreen(
     onIntentSenderRequest: (PendingIntent) -> Unit
 ) {
     val pagedMediaItems = viewModel.pagedMediaItems.collectAsLazyPagingItems()
+    val context = LocalContext.current
     val isInitialLoadComplete by viewModel.isInitialLoadComplete.collectAsState()
     val selectedIds by viewModel.selectedIds.collectAsState()
     val isSelectionMode by viewModel.isSelectionMode.collectAsState()
@@ -219,7 +225,31 @@ fun RecentPhotosScreen(
                     }
                 } else {
                     val gridState = rememberLazyGridState()
+                    val isScrolling by remember { derivedStateOf { gridState.isScrollInProgress } }
                     val currentViewedId by viewModel.currentViewedMediaId.collectAsState()
+
+                    LaunchedEffect(gridState.isScrollInProgress) {
+                        if (!gridState.isScrollInProgress) {
+                            val visibleItems = gridState.layoutInfo.visibleItemsInfo
+                            val lastItemIndex = visibleItems.lastOrNull()?.index ?: return@LaunchedEffect
+                            val imageLoader = coil.Coil.imageLoader(context)
+                            coroutineScope.launch(Dispatchers.IO) {
+                                for (i in (lastItemIndex + 1)..(lastItemIndex + 30)) {
+                                    val media = pagedMediaItems.peek(i) ?: continue
+                                    val request = ImageRequest.Builder(context)
+                                        .data(media.uri)
+                                        .size(200, 200)
+                                        .memoryCacheKey("thumb_${media.id}")
+                                        .diskCacheKey("thumb_${media.id}")
+                                        .memoryCachePolicy(CachePolicy.ENABLED)
+                                        .diskCachePolicy(CachePolicy.ENABLED)
+                                        .allowHardware(true)
+                                        .build()
+                                    imageLoader.enqueue(request)
+                                }
+                            }
+                        }
+                    }
 
                     LaunchedEffect(currentViewedId) {
                         currentViewedId?.let { id ->
@@ -425,6 +455,7 @@ fun RecentPhotosScreen(
                                 media = item,
                                 isSelected = isSelected,
                                 isSelectionMode = isSelectionMode,
+                                isScrolling = isScrolling,
                                 isTargetSharedItem = currentViewedId == item.id,
                                 sharedTransitionScope = sharedTransitionScope,
                                 animatedVisibilityScope = animatedVisibilityScope,
