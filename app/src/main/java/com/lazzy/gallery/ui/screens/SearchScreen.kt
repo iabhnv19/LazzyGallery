@@ -38,6 +38,7 @@ import androidx.compose.material.icons.filled.Restaurant
 import androidx.compose.material.icons.filled.Smartphone
 import androidx.compose.material.icons.filled.Terrain
 import androidx.compose.material.icons.filled.TextFields
+import com.lazzy.gallery.data.FaceDetectionHelper
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material3.Button
@@ -117,30 +118,37 @@ fun SearchScreen(
     val filteredItems = remember(searchQuery, selectedCategory, mediaItems) {
         var list = mediaItems
 
-        list = when (selectedCategory) {
-            "Documents & Receipts" -> list.filter { item ->
-                val text = (item.ocrText ?: "") + " " + item.displayName + " " + item.albumName
-                text.contains("receipt", ignoreCase = true) ||
-                        text.contains("invoice", ignoreCase = true) ||
-                        text.contains("total", ignoreCase = true) ||
-                        text.contains("document", ignoreCase = true) ||
-                        text.contains("id", ignoreCase = true) ||
-                        text.contains("card", ignoreCase = true) ||
-                        text.contains("bill", ignoreCase = true)
+        if (selectedCategory != "All") {
+            list = list.filter { item ->
+                when (selectedCategory) {
+                    "Documents & Receipts", "Documents" -> {
+                        val text = ((item.ocrText ?: "") + " " + item.displayName + " " + item.albumName).lowercase()
+                        text.contains("receipt") || text.contains("invoice") || text.contains("total") ||
+                                text.contains("document") || text.contains("id") || text.contains("card") || text.contains("bill")
+                    }
+                    "Screenshots" -> item.albumName.contains("screenshot", ignoreCase = true) || item.displayName.contains("screenshot", ignoreCase = true)
+                    "Pets" -> {
+                        val text = ((item.ocrText ?: "") + " " + item.displayName + " " + item.albumName).lowercase()
+                        text.contains("dog") || text.contains("cat") || text.contains("pet") || text.contains("animal") || text.contains("puppy") || text.contains("kitten")
+                    }
+                    "Food" -> {
+                        val text = ((item.ocrText ?: "") + " " + item.displayName + " " + item.albumName).lowercase()
+                        text.contains("food") || text.contains("restaurant") || text.contains("menu") || text.contains("cafe") || text.contains("dish") || text.contains("meal")
+                    }
+                    "Nature" -> {
+                        val text = ((item.ocrText ?: "") + " " + item.displayName + " " + item.albumName).lowercase()
+                        text.contains("nature") || text.contains("sunset") || text.contains("mountain") || text.contains("beach") || text.contains("forest") || text.contains("sky")
+                    }
+                    "Selfies" -> item.width > 0 && item.height > 0 && item.height > item.width * 1.3
+                    "Has Text" -> !item.ocrText.isNullOrBlank()
+                    "Videos" -> item.isVideo
+                    else -> FaceDetectionHelper.categorizeMedia(item) == selectedCategory
+                }
             }
-            "Screenshots" -> list.filter { item ->
-                item.albumName.contains("screenshot", ignoreCase = true) ||
-                        item.displayName.contains("screenshot", ignoreCase = true)
-            }
-            "Has Text" -> list.filter { item ->
-                !item.ocrText.isNullOrBlank()
-            }
-            "Videos" -> list.filter { it.isVideo }
-            else -> list
         }
 
         if (searchQuery.isBlank()) {
-            if (selectedCategory == "All") emptyList() else list
+            list
         } else {
             list.filter { item ->
                 item.displayName.contains(searchQuery, ignoreCase = true) ||
@@ -256,7 +264,7 @@ fun SearchScreen(
                     )
                 }
 
-                val categories = listOf("All", "Documents & Receipts", "Screenshots", "Has Text", "Videos")
+                val categories = listOf("All", "Pets", "Food", "Documents & Receipts", "Nature", "Screenshots", "Has Text", "Videos")
                 LazyRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     contentPadding = PaddingValues(horizontal = animatedHorizontalPadding),
@@ -265,7 +273,7 @@ fun SearchScreen(
                     items(categories) { category ->
                         FilterChip(
                             selected = selectedCategory == category,
-                            onClick = { selectedCategory = category },
+                            onClick = { selectedCategory = if (selectedCategory == category) "All" else category },
                             label = { Text(category, style = MaterialTheme.typography.labelMedium) },
                             shape = RoundedCornerShape(20.dp)
                         )
@@ -279,7 +287,7 @@ fun SearchScreen(
                         .fillMaxSize()
                         .padding(horizontal = 16.dp)
                 ) {
-                    if (searchQuery.isBlank()) {
+                    if (searchQuery.isBlank() && selectedCategory == "All") {
                     Column(
                         modifier = Modifier
                             .fillMaxSize()
