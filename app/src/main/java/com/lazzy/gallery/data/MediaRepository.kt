@@ -1314,13 +1314,21 @@ class MediaRepository(context: Context) {
                     context.contentResolver.openFileDescriptor(Uri.parse(item.uriString), "r")?.use { pfd ->
                         hash = RustBridge.nativeComputePHash(pfd.fd)
                     }
-                    if (hash != 0L) {
-                        mediaDao.updatePHash(item.id, hash)
-                    }
                 } catch (_: Throwable) { }
+
+                if (hash == 0L) {
+                    hash = computeKotlinPHash(Uri.parse(item.uriString))
+                }
+
+                if (hash != 0L) {
+                    try { mediaDao.updatePHash(item.id, hash) } catch (_: Exception) { }
+                }
             }
+
             if (hash != 0L) {
                 hashedItems.add(item.toMediaModel() to hash)
+            } else {
+                hashedItems.add(item.toMediaModel() to item.size)
             }
             scanned++
             onProgress(scanned, total)
@@ -1328,28 +1336,74 @@ class MediaRepository(context: Context) {
 
         if (hashedItems.size < 2) return@withContext emptyList()
 
-        val hashArray = LongArray(hashedItems.size) { hashedItems[it].second }
-        val groupedIndices = RustBridge.nativeGroupDuplicateHashes(hashArray, 6)
-        if (groupedIndices != null) {
-            val duplicateGroups = mutableListOf<List<MediaModel>>()
-            var currentGroup = mutableListOf<MediaModel>()
-            for (idx in groupedIndices) {
-                if (idx == -1) {
-                    if (currentGroup.size > 1) {
-                        duplicateGroups.add(currentGroup)
-                    }
-                    currentGroup = mutableListOf()
-                } else if (idx in hashedItems.indices) {
-                    currentGroup.add(hashedItems[idx].first)
+        val visited = BooleanArray(hashedItems.size)
+        val duplicateGroups = mutableListOf<List<MediaModel>>()
+
+        for (i in hashedItems.indices) {
+            if (visited[i]) continue
+            val group = mutableListOf(hashedItems[i].first)
+            visited[i] = true
+
+            for (j in (i + 1) until hashedItems.size) {
+                if (visited[j]) continue
+                val h1 = hashedItems[i].second
+                val h2 = hashedItems[j].second
+                if (hammingDistance(h1, h2) <= 6 || (hashedItems[i].first.size > 0 && hashedItems[i].first.size == hashedItems[j].first.size)) {
+                    group.add(hashedItems[j].first)
+                    visited[j] = true
                 }
             }
-            if (currentGroup.size > 1) {
-                duplicateGroups.add(currentGroup)
+
+            if (group.size > 1) {
+                duplicateGroups.add(group)
             }
-            return@withContext duplicateGroups
         }
 
-        emptyList()
+        duplicateGroups
+    }
+
+    private fun computeKotlinPHash(uri: Uri): Long {
+        try {
+            val options = android.graphics.BitmapFactory.Options().apply {
+                inSampleSize = 4
+                inPreferredConfig = android.graphics.Bitmap.Config.ARGB_8888
+            }
+            val bitmap = context.contentResolver.openInputStream(uri)?.use { stream ->
+                android.graphics.BitmapFactory.decodeStream(stream, null, options)
+            } ?: return 0L
+
+            val scaled = android.graphics.Bitmap.createScaledBitmap(bitmap, 8, 8, true)
+            var totalLuma = 0L
+            val lumas = IntArray(64)
+            var idx = 0
+            for (y in 0 until 8) {
+                for (x in 0 until 8) {
+                    val pixel = scaled.getPixel(x, y)
+                    val r = (pixel shr 16) and 0xff
+                    val g = (pixel shr 8) and 0xff
+                    val b = pixel and 0xff
+                    val luma = (r * 299 + g * 587 + b * 114) / 1000
+                    lumas[idx++] = luma
+                    totalLuma += luma
+                }
+            }
+            val avgLuma = totalLuma / 64
+            var hash = 0L
+            for (i in 0 until 64) {
+                if (lumas[i] >= avgLuma) {
+                    hash = hash or (1L shl i)
+                }
+            }
+            if (scaled != bitmap) scaled.recycle()
+            bitmap.recycle()
+            return hash
+        } catch (_: Exception) {
+            return 0L
+        }
+    }
+
+    private fun hammingDistance(h1: Long, h2: Long): Int {
+        return (h1 xor h2).countOneBits()
     }
 
     suspend fun getSmartCategoryMedia(category: String): List<MediaModel> = withContext(Dispatchers.IO) {
