@@ -288,23 +288,19 @@ class MediaViewModel(private val repository: MediaRepository) : ViewModel() {
                 }
             }
 
-            val hasCache = repository.hasCachedMedia()
-            if (hasCache) {
-                _isInitialLoadComplete.value = true
-                // Defer MediaStore delta sync so first-frame PagingSource + visible thumbnails load uncontended.
-                kotlinx.coroutines.delay(3500)
-            } else {
-                kotlinx.coroutines.delay(1000)
-            }
-
-            try {
-                repository.syncMediaStoreWithRoom()
-            } catch (_: Exception) { }
             _isInitialLoadComplete.value = true
 
-            // Listen for external MediaStore changes (after initial cold boot).
+            // Sync with MediaStore in background after 15 seconds so cold startup is 100% instantaneous.
             launch {
-                kotlinx.coroutines.delay(5000)
+                kotlinx.coroutines.delay(15_000)
+                try {
+                    repository.syncMediaStoreWithRoom()
+                } catch (_: Exception) { }
+            }
+
+            // Listen for external MediaStore changes.
+            launch {
+                kotlinx.coroutines.delay(20_000)
                 repository.observeMediaStoreChanges().collect {
                     repository.syncMediaStoreWithRoom()
                 }
