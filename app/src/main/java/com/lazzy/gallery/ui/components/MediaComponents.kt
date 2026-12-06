@@ -73,6 +73,7 @@ import coil.compose.AsyncImage
 import coil.request.CachePolicy
 import coil.request.ImageRequest
 import coil.request.videoFrameMillis
+import kotlinx.coroutines.Dispatchers
 import com.lazzy.gallery.data.ExifMetadata
 import com.lazzy.gallery.data.MediaModel
 import com.lazzy.gallery.data.SortOrder
@@ -120,7 +121,7 @@ fun MediaGridThumbnail(
             .diskCacheKey("thumb_${media.id}")
             .placeholderMemoryCacheKey("thumb_${media.id}")
             .memoryCachePolicy(CachePolicy.ENABLED)
-            .diskCachePolicy(if (isScrolling) CachePolicy.READ_ONLY else CachePolicy.ENABLED)
+            .diskCachePolicy(if (isScrolling) CachePolicy.DISABLED else CachePolicy.ENABLED)
             .allowHardware(true)
             .crossfade(false)
             .apply {
