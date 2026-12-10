@@ -113,7 +113,7 @@ fun MediaGridThumbnail(
         }
     } else Modifier
 
-    val imageRequest = remember(media.uri, media.id, media.isVideo, isScrolling) {
+    val imageRequest = remember(media.id, media.uri) {
         ImageRequest.Builder(context)
             .data(media.uri)
             .size(200, 200)
@@ -121,7 +121,7 @@ fun MediaGridThumbnail(
             .diskCacheKey("thumb_${media.id}")
             .placeholderMemoryCacheKey("thumb_${media.id}")
             .memoryCachePolicy(CachePolicy.ENABLED)
-            .diskCachePolicy(if (isScrolling) CachePolicy.DISABLED else CachePolicy.ENABLED)
+            .diskCachePolicy(CachePolicy.ENABLED)
             .allowHardware(true)
             .crossfade(false)
             .apply {

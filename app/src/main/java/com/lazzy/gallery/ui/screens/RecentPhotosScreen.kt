@@ -225,7 +225,6 @@ fun RecentPhotosScreen(
                     }
                 } else {
                     val gridState = rememberLazyGridState()
-                    val isScrolling by remember { derivedStateOf { gridState.isScrollInProgress } }
                     val currentViewedId by viewModel.currentViewedMediaId.collectAsState()
 
                     LaunchedEffect(gridState.isScrollInProgress) {
@@ -437,8 +436,8 @@ fun RecentPhotosScreen(
                     ) {
                         items(
                             count = pagedMediaItems.itemCount,
-                            key = { index -> pagedMediaItems[index]?.id ?: index },
-                            contentType = { index -> if (pagedMediaItems[index]?.isVideo == true) "video_thumbnail" else "photo_thumbnail" }
+                            key = { index -> (try { pagedMediaItems.peek(index) } catch (_: Exception) { null })?.id ?: index },
+                            contentType = { index -> if ((try { pagedMediaItems.peek(index) } catch (_: Exception) { null })?.isVideo == true) "video_thumbnail" else "photo_thumbnail" }
                         ) { index ->
                             val item = pagedMediaItems[index] ?: return@items
                             val isSelected = selectedIds.contains(item.id)
@@ -459,7 +458,6 @@ fun RecentPhotosScreen(
                                 media = item,
                                 isSelected = isSelected,
                                 isSelectionMode = isSelectionMode,
-                                isScrolling = isScrolling,
                                 isTargetSharedItem = currentViewedId == item.id,
                                 sharedTransitionScope = sharedTransitionScope,
                                 animatedVisibilityScope = animatedVisibilityScope,
