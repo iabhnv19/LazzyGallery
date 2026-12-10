@@ -75,6 +75,10 @@ class GalleryApplication : Application(), ImageLoaderFactory {
             }
             .diskCachePolicy(CachePolicy.ENABLED)
             .memoryCachePolicy(CachePolicy.ENABLED)
+            .allowHardware(true)
+            .fetcherDispatcher(Dispatchers.IO)
+            .decoderDispatcher(Dispatchers.IO)
+            .transformationDispatcher(Dispatchers.IO)
             .crossfade(false)
             .build()
     }

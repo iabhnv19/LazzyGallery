@@ -61,6 +61,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -137,7 +138,10 @@ fun MediaGridThumbnail(
     Box(
         modifier = Modifier
             .aspectRatio(1f)
-            .clip(GridThumbnailShape)
+            .graphicsLayer {
+                shape = GridThumbnailShape
+                clip = true
+            }
             .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f))
             .combinedClickable(
                 interactionSource = interactionSource,
