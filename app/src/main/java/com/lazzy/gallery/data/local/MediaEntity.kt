@@ -13,6 +13,8 @@ import com.lazzy.gallery.data.MediaModel
         Index(value = ["isTrashed"]),
         Index(value = ["isHidden"]),
         Index(value = ["albumName"]),
+        Index(value = ["isFavorite"]),
+        Index(value = ["pHash"]),
         Index(value = ["isTrashed", "isHidden", "dateAdded"]),
         Index(value = ["albumName", "isTrashed", "isHidden", "dateAdded"])
     ]
