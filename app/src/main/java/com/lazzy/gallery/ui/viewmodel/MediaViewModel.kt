@@ -238,18 +238,33 @@ class MediaViewModel(private val repository: MediaRepository) : ViewModel() {
         _duplicateStatus.value = DuplicateStatus()
     }
 
-    private val _faceClusters = MutableStateFlow<List<Pair<MediaModel, List<android.graphics.Rect>>>>(emptyList())
-    val faceClusters: StateFlow<List<Pair<MediaModel, List<android.graphics.Rect>>>> = _faceClusters
+    private val _persons = MutableStateFlow<List<com.lazzy.gallery.data.local.PersonEntity>>(emptyList())
+    val persons: StateFlow<List<com.lazzy.gallery.data.local.PersonEntity>> = _persons
+
+    private val _personMediaItems = MutableStateFlow<List<MediaModel>>(emptyList())
+    val personMediaItems: StateFlow<List<MediaModel>> = _personMediaItems
+
+    fun renamePerson(personId: Long, newName: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            repository.renamePerson(personId, newName)
+        }
+    }
+
+    fun loadPersonMedia(personId: Long) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val items = repository.fetchMediaByPerson(personId)
+            _personMediaItems.value = items
+        }
+    }
 
     private val _isScanningFaces = MutableStateFlow(false)
     val isScanningFaces: StateFlow<Boolean> = _isScanningFaces
 
     fun scanFaces(force: Boolean = false) {
-        if (_isScanningFaces.value || (!force && _faceClusters.value.isNotEmpty())) return
+        if (_isScanningFaces.value || (!force && _persons.value.isNotEmpty())) return
         viewModelScope.launch(Dispatchers.IO) {
             _isScanningFaces.value = true
-            val results = repository.scanFacesForMedia(30)
-            _faceClusters.value = results
+            repository.scanFacesForMedia(30)
             _isScanningFaces.value = false
         }
     }
@@ -309,6 +324,20 @@ class MediaViewModel(private val repository: MediaRepository) : ViewModel() {
                         _albums.value = albumList
                     }
                 }
+            }
+
+            launch {
+                repository.observePersonsFlow().collect { personList ->
+                    if (_persons.value != personList) {
+                        _persons.value = personList
+                    }
+                }
+            }
+
+            launch {
+                try {
+                    repository.scanFacesForMedia(30)
+                } catch (_: Exception) { }
             }
 
             _isInitialLoadComplete.value = true

@@ -60,6 +60,8 @@ import com.lazzy.gallery.ui.navigation.Screen
 import com.lazzy.gallery.ui.screens.AlbumDetailScreen
 import com.lazzy.gallery.ui.screens.AlbumsScreen
 import com.lazzy.gallery.ui.screens.FavoritesScreen
+import com.lazzy.gallery.ui.screens.PeopleScreen
+import com.lazzy.gallery.ui.screens.PersonDetailScreen
 import com.lazzy.gallery.ui.screens.PhotoDetailScreen
 import com.lazzy.gallery.ui.screens.RecentPhotosScreen
 import com.lazzy.gallery.ui.screens.RecycleBinScreen
@@ -303,7 +305,40 @@ fun MainScreen(
                                 sharedTransitionScope = this@SharedTransitionLayout,
                                 animatedVisibilityScope = this@composable,
                                 onMediaClick = { id ->
-                                    navController.navigate(Screen.Detail.createRoute(id, source = "recent"))
+                                    navController.navigate(Screen.Detail.createRoute(id, source = "search"))
+                                },
+                                onPersonClick = { personId, personName ->
+                                    navController.navigate(Screen.PersonDetail.createRoute(personId, personName))
+                                },
+                                onNavigateToPeople = {
+                                    navController.navigate(Screen.People.route)
+                                }
+                            )
+                        }
+                        composable(Screen.People.route) {
+                            PeopleScreen(
+                                viewModel = viewModel,
+                                onPersonClick = { personId, personName ->
+                                    navController.navigate(Screen.PersonDetail.createRoute(personId, personName))
+                                }
+                            )
+                        }
+                        composable(
+                            route = Screen.PersonDetail.route,
+                            arguments = listOf(
+                                navArgument("personId") { type = NavType.LongType },
+                                navArgument("personName") { type = NavType.StringType }
+                            )
+                        ) { backStackEntry ->
+                            val personId = backStackEntry.arguments?.getLong("personId") ?: 0L
+                            val personName = backStackEntry.arguments?.getString("personName") ?: "Person"
+                            PersonDetailScreen(
+                                personId = personId,
+                                personName = personName,
+                                viewModel = viewModel,
+                                onBack = { navController.popBackStack() },
+                                onMediaClick = { id ->
+                                    navController.navigate(Screen.Detail.createRoute(id, source = "person"))
                                 }
                             )
                         }

@@ -5,7 +5,7 @@ import androidx.room.Database
 import androidx.room.Room
 import androidx.room.RoomDatabase
 
-@Database(entities = [MediaEntity::class], version = 4, exportSchema = false)
+@Database(entities = [MediaEntity::class, PersonEntity::class, MediaFaceEntity::class], version = 5, exportSchema = false)
 abstract class GalleryDatabase : RoomDatabase() {
     abstract fun mediaDao(): MediaDao
 

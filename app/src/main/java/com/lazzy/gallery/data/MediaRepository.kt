@@ -27,6 +27,8 @@ import androidx.paging.map
 import androidx.print.PrintHelper
 import com.lazzy.gallery.data.local.GalleryDatabase
 import com.lazzy.gallery.data.local.MediaEntity
+import com.lazzy.gallery.data.local.MediaFaceEntity
+import com.lazzy.gallery.data.local.PersonEntity
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.FlowPreview
@@ -1415,17 +1417,56 @@ class MediaRepository(context: Context) {
         }
     }
 
-    suspend fun scanFacesForMedia(limit: Int = 20): List<Pair<MediaModel, List<android.graphics.Rect>>> = withContext(Dispatchers.IO) {
+    fun observePersonsFlow(): Flow<List<PersonEntity>> {
+        return mediaDao.getAllPersonsFlow()
+    }
+
+    suspend fun renamePerson(personId: Long, newName: String) = withContext(Dispatchers.IO) {
         try {
+            mediaDao.updatePersonName(personId, newName)
+        } catch (_: Exception) { }
+    }
+
+    suspend fun fetchMediaByPerson(personId: Long): List<MediaModel> = withContext(Dispatchers.IO) {
+        try {
+            val favoriteIds = getFavoriteIds()
+            mediaDao.getMediaByPersonId(personId).map { it.toMediaModel().copy(isFavorite = favoriteIds.contains(it.id)) }
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    suspend fun scanFacesForMedia(limit: Int = 30): List<PersonEntity> = withContext(Dispatchers.IO) {
+        try {
+            val existingPersons = mediaDao.getAllPersons()
+            if (existingPersons.isNotEmpty()) {
+                return@withContext existingPersons
+            }
+
             val all = fetchAllMedia().filter { !it.isVideo }.take(limit)
-            val result = mutableListOf<Pair<MediaModel, List<android.graphics.Rect>>>()
+            var personCounter = 1L
             for (item in all) {
                 val faces = FaceDetectionHelper.detectFaces(context, item.uri)
                 if (faces.isNotEmpty()) {
-                    result.add(item to faces)
+                    val personId = personCounter++
+                    val person = PersonEntity(
+                        personId = personId,
+                        name = "Person $personId",
+                        coverUriString = item.uri.toString(),
+                        faceCount = faces.size
+                    )
+                    mediaDao.insertPerson(person)
+                    val faceEntities = faces.map { rect ->
+                        MediaFaceEntity(
+                            mediaId = item.id,
+                            personId = personId,
+                            boundingBox = "${rect.left},${rect.top},${rect.right},${rect.bottom}"
+                        )
+                    }
+                    mediaDao.insertMediaFaces(faceEntities)
                 }
             }
-            result
+            mediaDao.getAllPersons()
         } catch (_: Exception) {
             emptyList()
         }

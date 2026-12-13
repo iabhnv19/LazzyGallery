@@ -117,4 +117,30 @@ interface MediaDao {
 
     @Query("UPDATE media_index SET ocrText = NULL")
     suspend fun clearAllOcrData()
+
+    @Query("SELECT * FROM persons ORDER BY faceCount DESC")
+    fun getAllPersonsFlow(): Flow<List<PersonEntity>>
+
+    @Query("SELECT * FROM persons ORDER BY faceCount DESC")
+    suspend fun getAllPersons(): List<PersonEntity>
+
+    @Query("SELECT * FROM persons WHERE personId = :personId")
+    suspend fun getPersonById(personId: Long): PersonEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertPerson(person: PersonEntity): Long
+
+    @Query("UPDATE persons SET name = :name WHERE personId = :personId")
+    suspend fun updatePersonName(personId: Long, name: String)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertMediaFaces(faces: List<MediaFaceEntity>)
+
+    @Query("""
+        SELECT m.* FROM media_index m 
+        JOIN media_faces f ON m.id = f.mediaId 
+        WHERE f.personId = :personId AND m.isTrashed = 0 AND m.isHidden = 0 
+        ORDER BY m.dateAdded DESC
+    """)
+    suspend fun getMediaByPersonId(personId: Long): List<MediaEntity>
 }

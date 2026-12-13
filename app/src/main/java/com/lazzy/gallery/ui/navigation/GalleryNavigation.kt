@@ -9,6 +9,10 @@ sealed class Screen(val route: String) {
     object Search : Screen("search")
     object Favorites : Screen("favorites")
     object Settings : Screen("settings")
+    object People : Screen("people")
+    object PersonDetail : Screen("personDetail/{personId}/{personName}") {
+        fun createRoute(personId: Long, personName: String) = "personDetail/$personId/${URLEncoder.encode(personName, "UTF-8")}"
+    }
     object AlbumDetail : Screen("albumDetail/{albumName}") {
         fun createRoute(albumName: String) = "albumDetail/${URLEncoder.encode(albumName, "UTF-8")}"
     }

@@ -77,6 +77,7 @@ import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.lazzy.gallery.ui.components.MediaGridThumbnail
@@ -88,7 +89,9 @@ fun SearchScreen(
     viewModel: MediaViewModel,
     sharedTransitionScope: SharedTransitionScope? = null,
     animatedVisibilityScope: AnimatedVisibilityScope? = null,
-    onMediaClick: (Long) -> Unit
+    onMediaClick: (Long) -> Unit,
+    onPersonClick: (Long, String) -> Unit = { _, _ -> },
+    onNavigateToPeople: () -> Unit = {}
 ) {
     var searchQuery by remember { mutableStateOf("") }
     var selectedCategory by remember { mutableStateOf("All") }
@@ -100,7 +103,7 @@ fun SearchScreen(
 
     val mediaItems by viewModel.mediaItems.collectAsState()
     val ocrStatus by viewModel.ocrStatus.collectAsState()
-    val faceClusters by viewModel.faceClusters.collectAsState()
+    val persons by viewModel.persons.collectAsState()
     val isScanningFaces by viewModel.isScanningFaces.collectAsState()
 
     LaunchedEffect(Unit) {
@@ -316,29 +319,41 @@ fun SearchScreen(
                             .verticalScroll(androidx.compose.foundation.rememberScrollState()),
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
-                        if (faceClusters.isNotEmpty() || isScanningFaces) {
+                        if (persons.isNotEmpty() || isScanningFaces) {
                             Column(
                                 modifier = Modifier.fillMaxWidth()
                             ) {
-                                Text(
-                                    text = "People & Faces",
-                                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                                    color = MaterialTheme.colorScheme.onSurface
-                                )
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable { onNavigateToPeople() },
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = "People & Faces",
+                                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                    Text(
+                                        text = "See all →",
+                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                }
                                 Spacer(modifier = Modifier.height(10.dp))
-                                if (isScanningFaces && faceClusters.isEmpty()) {
+                                if (isScanningFaces && persons.isEmpty()) {
                                     LinearProgressIndicator(modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)))
                                 } else {
                                     LazyRow(
                                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                                         modifier = Modifier.fillMaxWidth()
                                     ) {
-                                        items(faceClusters, key = { it.first.id }) { (media, faces) ->
+                                        items(persons, key = { it.personId }) { person ->
                                             Column(
                                                 horizontalAlignment = Alignment.CenterHorizontally,
                                                 modifier = Modifier.clickable {
-                                                    viewModel.setCurrentViewedMediaId(media.id)
-                                                    onMediaClick(media.id)
+                                                    onPersonClick(person.personId, person.name)
                                                 }
                                             ) {
                                                 Box(
@@ -348,16 +363,23 @@ fun SearchScreen(
                                                         .background(MaterialTheme.colorScheme.surfaceVariant)
                                                 ) {
                                                     AsyncImage(
-                                                        model = media.uri,
-                                                        contentDescription = "Face",
+                                                        model = person.coverUriString,
+                                                        contentDescription = person.name,
                                                         modifier = Modifier.fillMaxSize(),
                                                         contentScale = ContentScale.Crop
                                                     )
                                                 }
                                                 Spacer(modifier = Modifier.height(4.dp))
                                                 Text(
-                                                    text = "${faces.size} face(s)",
-                                                    style = MaterialTheme.typography.labelSmall,
+                                                    text = person.name,
+                                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                                                    color = MaterialTheme.colorScheme.onSurface,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                                Text(
+                                                    text = "${person.faceCount} photos",
+                                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
                                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                                 )
                                             }
