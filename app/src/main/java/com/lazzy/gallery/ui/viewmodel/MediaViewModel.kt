@@ -238,8 +238,15 @@ class MediaViewModel(private val repository: MediaRepository) : ViewModel() {
         _duplicateStatus.value = DuplicateStatus()
     }
 
-    private val _persons = MutableStateFlow<List<com.lazzy.gallery.data.local.PersonEntity>>(emptyList())
-    val persons: StateFlow<List<com.lazzy.gallery.data.local.PersonEntity>> = _persons
+    val persons: StateFlow<List<com.lazzy.gallery.data.local.PersonEntity>> = repository.observePersonsFlow()
+        .flowOn(Dispatchers.Default)
+        .conflate()
+        .distinctUntilChanged()
+        .stateIn(
+            viewModelScope,
+            SharingStarted.WhileSubscribed(5_000),
+            emptyList()
+        )
 
     private val _personMediaItems = MutableStateFlow<List<MediaModel>>(emptyList())
     val personMediaItems: StateFlow<List<MediaModel>> = _personMediaItems
@@ -261,7 +268,7 @@ class MediaViewModel(private val repository: MediaRepository) : ViewModel() {
     val isScanningFaces: StateFlow<Boolean> = _isScanningFaces
 
     fun scanFaces(force: Boolean = false) {
-        if (_isScanningFaces.value || (!force && _persons.value.isNotEmpty())) return
+        if (_isScanningFaces.value || (!force && persons.value.isNotEmpty())) return
         viewModelScope.launch(Dispatchers.IO) {
             _isScanningFaces.value = true
             repository.scanFacesForMedia(30)
@@ -322,14 +329,6 @@ class MediaViewModel(private val repository: MediaRepository) : ViewModel() {
                 repository.observeAlbumsFlow().collect { albumList ->
                     if (_albums.value != albumList) {
                         _albums.value = albumList
-                    }
-                }
-            }
-
-            launch {
-                repository.observePersonsFlow().collect { personList ->
-                    if (_persons.value != personList) {
-                        _persons.value = personList
                     }
                 }
             }
