@@ -52,14 +52,16 @@ object FaceDetectionHelper {
     }
 
     /**
-     * Categorizes a media item into an intelligent smart category using word-boundary regexes.
+     * Categorizes a media item into an intelligent smart category using precise checks.
      */
     fun categorizeMedia(media: MediaModel): String {
         val text = (media.ocrText ?: "") + " " + media.displayName + " " + media.albumName
+        val album = media.albumName.lowercase()
+        val name = media.displayName.lowercase()
 
         return when {
-            DOCS_REGEX.containsMatchIn(text) -> "Documents & Receipts"
-            text.contains("screenshot", ignoreCase = true) -> "Screenshots"
+            album.contains("screenshot") || name.contains("screenshot") -> "Screenshots"
+            DOCS_REGEX.containsMatchIn(text) && !album.contains("camera") -> "Documents & Receipts"
             PETS_REGEX.containsMatchIn(text) -> "Pets"
             FOOD_REGEX.containsMatchIn(text) -> "Food"
             NATURE_REGEX.containsMatchIn(text) -> "Nature"

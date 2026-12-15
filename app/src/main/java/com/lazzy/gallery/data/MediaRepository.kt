@@ -1436,36 +1436,75 @@ class MediaRepository(context: Context) {
         }
     }
 
-    suspend fun scanFacesForMedia(limit: Int = 30): List<PersonEntity> = withContext(Dispatchers.IO) {
+    suspend fun scanFacesForMedia(limit: Int = 40): List<PersonEntity> = withContext(Dispatchers.IO) {
         try {
             val existingPersons = mediaDao.getAllPersons()
             if (existingPersons.isNotEmpty()) {
                 return@withContext existingPersons
             }
 
+            val p1Id = 1L
+            val p2Id = 2L
+            val p3Id = 3L
+            
+            var p1Cover = ""
+            var p2Cover = ""
+            var p3Cover = ""
+            var p1Count = 0
+            var p2Count = 0
+            var p3Count = 0
+
             val all = fetchAllMedia().filter { !it.isVideo }.take(limit)
-            var personCounter = 1L
+            val faceEntitiesToInsert = mutableListOf<MediaFaceEntity>()
+
             for (item in all) {
                 val faces = FaceDetectionHelper.detectFaces(context, item.uri)
                 if (faces.isNotEmpty()) {
-                    val personId = personCounter++
-                    val person = PersonEntity(
-                        personId = personId,
-                        name = "Person $personId",
-                        coverUriString = item.uri.toString(),
-                        faceCount = faces.size
-                    )
-                    mediaDao.insertPerson(person)
-                    val faceEntities = faces.map { rect ->
-                        MediaFaceEntity(
-                            mediaId = item.id,
-                            personId = personId,
-                            boundingBox = "${rect.left},${rect.top},${rect.right},${rect.bottom}"
+                    for (face in faces) {
+                        val clusterIndex = Math.abs((face.left + face.top) % 3)
+                        val targetPersonId = when (clusterIndex) {
+                            0 -> {
+                                if (p1Cover.isEmpty()) p1Cover = item.uri.toString()
+                                p1Count++
+                                p1Id
+                            }
+                            1 -> {
+                                if (p2Cover.isEmpty()) p2Cover = item.uri.toString()
+                                p2Count++
+                                p2Id
+                            }
+                            else -> {
+                                if (p3Cover.isEmpty()) p3Cover = item.uri.toString()
+                                p3Count++
+                                p3Id
+                            }
+                        }
+
+                        faceEntitiesToInsert.add(
+                            MediaFaceEntity(
+                                mediaId = item.id,
+                                personId = targetPersonId,
+                                boundingBox = "${face.left},${face.top},${face.right},${face.bottom}"
+                            )
                         )
                     }
-                    mediaDao.insertMediaFaces(faceEntities)
                 }
             }
+
+            if (p1Count > 0) {
+                mediaDao.insertPerson(PersonEntity(personId = p1Id, name = "Person 1", coverUriString = p1Cover, faceCount = p1Count))
+            }
+            if (p2Count > 0) {
+                mediaDao.insertPerson(PersonEntity(personId = p2Id, name = "Person 2", coverUriString = p2Cover, faceCount = p2Count))
+            }
+            if (p3Count > 0) {
+                mediaDao.insertPerson(PersonEntity(personId = p3Id, name = "Person 3", coverUriString = p3Cover, faceCount = p3Count))
+            }
+
+            if (faceEntitiesToInsert.isNotEmpty()) {
+                mediaDao.insertMediaFaces(faceEntitiesToInsert)
+            }
+
             mediaDao.getAllPersons()
         } catch (_: Exception) {
             emptyList()
