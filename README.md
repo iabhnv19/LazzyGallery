@@ -19,14 +19,14 @@ Lazzy Gallery is a high-performance, open-source media management application bu
 
 ## Why this exists
 
-Managing large photo and video collections (10,000+ items) on mobile devices often suffers from scroll stutter, memory spikes, and privacy intrusions from cloud sync apps. Rebuilding a fast, smooth gallery requires bypass of JVM garbage collection bottlenecks during heavy thumbnail decoding and indexing.
+Managing large photo and video collections (10,000+ items) on mobile devices often suffers from scroll stutter, memory spikes, and privacy intrusions from cloud sync apps. A smooth gallery keeps the scroll path cheap: bounded queries, pre-rendered thumbnails, stable list state, and background work that never competes with frames.
 
-Lazzy Gallery solves these performance bottlenecks by offloading heavy image decoding, downscaling, EXIF extraction, and OCR image preprocessing to a native **Rust core** (`rust_core`). The app runs at 120 FPS with zero tracking, zero advertising SDKs, and complete local privacy.
+Lazzy Gallery is built around that idea. It combines Paging3, Room, direct MediaStore thumbnails, and a native **Rust core** (`rust_core`) for decoding, downscaling, EXIF extraction, and OCR preprocessing. Everything stays local: no tracking, no advertising SDKs, and no cloud upload.
 
 The project is designed around a fast, predictable workflow:
 
 ```text
-Open app -> Instant cache render -> Smooth scroll -> Native decode -> Local edit or share
+Open app -> Fast first grid page -> Smooth scroll -> Native fallback decode -> Local edit or share
 ```
 
 There is no account system, sign-in flow, advertising SDK, cloud upload requirement, analytics service, or tracking endpoint.
@@ -35,28 +35,29 @@ There is no account system, sign-in flow, advertising SDK, cloud upload requirem
 
 | Capability | Description |
 |------------|-------------|
-| Native Rust Core | Offloads thumbnail decoding, downscaling, and EXIF extraction to compiled Rust NDK |
-| Instant Cold Boot | Application-level cache pre-warming and Room B-tree database indexing |
-| Butter-Smooth Grid | 16-bit `RGB_565` decoding with a 3-thread linear queue and 180ms crossfade transitions |
+| Native Rust Core | Accelerates fallback thumbnail decoding, downscaling, EXIF extraction, and OCR preprocessing |
+| Fast Startup | Bounded Room queries with MediaStore sync and face work deferred until after the grid is interactive |
+| Smooth Grid Scrolling | Direct MediaStore thumbnails, tuned Paging3 pages, SQL-side filtering, and stable grid state |
 | OCR Text Search | Search photos by text contained within them using ML Kit & Rust contrast enhancement |
 | Customizable Navigation | Customize the bottom-right navigation action to open Favorites, Camera, or File Manager |
 | Expressive Theming | Dynamic Light & Dark themes with custom accent color blending across top headers |
 | Local Privacy & Trash | Local bin recovery, hidden folder vault, and zero internet permission |
+| Baseline Profile | Generated startup and grid-scroll profiles for release builds |
 
 ## Features
 
 ### Native Rust Engine
 
-- Zero-overhead native thumbnail decoding via raw file descriptors (`ParcelFileDescriptor`)
-- Fast 16-bit `RGB_565` image downscaling (50% less RAM usage, 2x faster JPEG decoding)
+- Low-overhead fallback thumbnail decoding via raw file descriptors (`ParcelFileDescriptor`)
+- Fast native downscaling when the system thumbnail cache has no usable entry
 - Native EXIF metadata extraction (`rexif`) with JSON serialization
 - High-contrast grayscale image preprocessing for ML Kit OCR text recognition
 
 ### Library & Recent Timeline
 
-- Instant cold boot with pre-warmed memory cache
+- Fast first grid page with no full-library in-memory pipeline
 - Chronological timeline grouping by date added
-- Customizable grid layout (2 to 5 columns for photos, 1 to 3 columns for albums)
+- Customizable grid layout (2 to 6 columns for photos, 1 to 3 columns for albums)
 - Range drag selection for batch sharing, trashing, or favoriting
 
 ### Albums & Folder Management
@@ -176,6 +177,20 @@ On Windows, use `gradlew.bat` instead of `./gradlew`.
 `RecentPhotosScreen` calls `ReportDrawnWhen` once the first page is drawn, so the profile includes the
 initial grid population path. The generated profile is packaged by `profileinstaller` into release builds.
 
+## Performance design
+
+The scrolling path is intentionally kept cheap:
+
+- **Paging3 grid** loads 30 items at a time with a 12-item prefetch distance.
+- **Hidden media and folders are filtered in SQL**, so pages stay dense and no post-paging filter work runs on each page.
+- **Direct MediaStore thumbnails** are returned as bitmaps, avoiding a compress/decode roundtrip on first scroll.
+- **Native Rust decoding is a fallback** only when the system thumbnail cache misses.
+- **Search and detail views use bounded, indexed Room queries** instead of materializing and filtering the whole library in memory.
+- **MediaStore sync and face scanning are deferred/throttled** so they do not compete with initial rendering.
+- **Grid cells use stable keys and stable click lambdas**; drag-selection updates only when the selected range changes.
+- **Returning from the viewer uses a stored pager index** instead of scanning every loaded grid item.
+- **`ReportDrawnWhen`** marks the grid as fully drawn after the first real page, so the Baseline Profile captures actual grid population.
+
 ## How to use
 
 ### Customize Bottom-Right Nav Button
@@ -265,12 +280,13 @@ flowchart TD
 |-----------|----------------|
 | `MainActivity` | Configures activity window, status bar icon theme, and Compose root |
 | `GalleryNavigation` | Manages screen transitions and shared element animations |
-| `MediaViewModel` | Exposes media Flow states, sorting, selection, and theme preferences |
-| `MediaRepository` | Manages local Room database caching, MediaStore content observers, and Rust JNI |
-| `RustBridge` | JNI wrapper executing native Rust thumbnail decoding, OCR contrast preprocessing, and EXIF parsing |
+| `MediaViewModel` | Exposes paged/scoped media flows, sorting, selection, and preferences |
+| `MediaRepository` | Coordinates bounded Room queries, MediaStore sync observers, and Rust JNI |
+| `RustBridge` | JNI wrapper executing native fallback thumbnail decoding, OCR contrast preprocessing, and EXIF parsing |
 | `rust_core` | Native Rust crate (`cdylib`) compiling high-performance C-ABI functions for Android |
-| `MediaStoreThumbnailFetcher` | Custom Coil fetcher executing 16-bit `RGB_565` native thumbnail decoding |
-| `GalleryApplication` | Pre-warms media cache on launch and manages 3-thread linear Coil image loader |
+| `MediaStoreThumbnailFetcher` | Custom Coil fetcher returning system thumbnails directly, with native fallback |
+| `GalleryApplication` | Configures bounded Coil memory/disk caches and clears them under memory pressure |
+| `BaselineProfileGenerator` | Macrobenchmark test that captures startup and grid-scroll critical paths |
 
 ## Project structure
 
@@ -290,9 +306,12 @@ LazzyGallery/
 │       │   │   │   ├── navigation/              # App navigation routes
 │       │   │   │   ├── screens/                 # Compose screens (Recent, Albums, Detail, Search, etc.)
 │       │   │   │   └── theme/                   # Material 3 colors, typography, and palette generator
-│       │   │   ├── GalleryApplication.kt        # Pre-warming & Coil configuration
+│       │   │   ├── GalleryApplication.kt        # Coil cache configuration
 │       │   │   └── MainActivity.kt              # Main Activity entry point
 │       │   └── res/                             # Icons, themes, strings, and XML resources
+├── baselineprofile/                             # Baseline Profile generator module
+│   └── src/main/java/com/lazzy/gallery/baselineprofile/
+│       └── BaselineProfileGenerator.kt         # Startup + grid-scroll CUJs
 ├── rust_core/                                   # Native Rust crate
 │   ├── Cargo.toml
 │   └── src/
@@ -316,6 +335,9 @@ LazzyGallery/
 | Coil | Reactive image loading pipeline |
 | Media3 ExoPlayer | Hardware-accelerated video playback |
 | Room | Local SQLite database ORM |
+| Paging3 | Bounded, paged library grid |
+| Baseline Profile / Profile Installer | Precompiled critical paths in release builds |
+| Macrobenchmark | Generates and measures Baseline Profiles |
 | ML Kit Text Recognition | On-device OCR text extraction |
 | Rust `image` & `rexif` & `imageproc` | Native image downscaling, EXIF extraction, & image processing |
 
@@ -330,7 +352,7 @@ Install `cargo-ndk` via Cargo: `cargo install cargo-ndk`. Ensure Android NDK is 
 <details>
 <summary><b>Thumbnails take a moment to load on first launch</b></summary>
 
-Thumbnails are decoded natively on-demand and saved to the local disk cache (`cacheDir/thumbnails`). Once cached, subsequent scrolls retrieve 16-bit `RGB_565` bitmaps instantly from RAM.
+Thumbnails are requested from the system MediaStore thumbnail cache first. On first launch that cache may need to fill, so a few images can take a moment; afterward Coil serves them from RAM and a 300 MB disk cache. The native Rust decoder is used only when no system thumbnail is available.
 </details>
 
 <details>
@@ -343,6 +365,7 @@ The app automatically controls system bar contrast (`isAppearanceLightStatusBars
 
 - Cloud backup integration (e.g. Google Drive / Nextcloud) is intentionally excluded to preserve 100% local privacy.
 - RAW camera image files (.CR2, .NEF) are downscaled using Android system decoders if the native Rust decoder misses.
+- A Baseline Profile must be generated on a device/emulator before it can be included in release builds.
 
 ## Contributing
 
