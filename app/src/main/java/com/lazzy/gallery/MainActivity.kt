@@ -331,7 +331,8 @@ fun MainScreen(
                             )
                         ) { backStackEntry ->
                             val personId = backStackEntry.arguments?.getLong("personId") ?: 0L
-                            val personName = backStackEntry.arguments?.getString("personName") ?: "Person"
+                            val encodedName = backStackEntry.arguments?.getString("personName") ?: "Person"
+                            val personName = try { java.net.URLDecoder.decode(encodedName, "UTF-8") } catch (_: Exception) { encodedName }
                             PersonDetailScreen(
                                 personId = personId,
                                 personName = personName,

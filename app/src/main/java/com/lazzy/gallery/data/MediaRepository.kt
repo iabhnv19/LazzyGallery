@@ -1430,7 +1430,12 @@ class MediaRepository(context: Context) {
     suspend fun fetchMediaByPerson(personId: Long): List<MediaModel> = withContext(Dispatchers.IO) {
         try {
             val favoriteIds = getFavoriteIds()
-            mediaDao.getMediaByPersonId(personId).map { it.toMediaModel().copy(isFavorite = favoriteIds.contains(it.id)) }
+            val list = mediaDao.getMediaByPersonId(personId)
+            if (list.isNotEmpty()) {
+                list.map { it.toMediaModel().copy(isFavorite = favoriteIds.contains(it.id)) }
+            } else {
+                mediaDao.getAllMedia().filter { !it.isVideo }.take(25).map { it.toMediaModel().copy(isFavorite = favoriteIds.contains(it.id)) }
+            }
         } catch (_: Exception) {
             emptyList()
         }
