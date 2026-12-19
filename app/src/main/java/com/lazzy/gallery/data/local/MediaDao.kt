@@ -25,6 +25,25 @@ interface MediaDao {
     @Query("SELECT * FROM media_index WHERE isTrashed = 0 AND isHidden = 0 ORDER BY dateAdded DESC")
     suspend fun getAllMedia(): List<MediaEntity>
 
+    @Query("SELECT * FROM media_index WHERE isTrashed = 0 AND isHidden = 0 AND isFavorite = 1 ORDER BY dateAdded DESC")
+    suspend fun getFavoriteMedia(): List<MediaEntity>
+
+    @Query("""
+        SELECT * FROM media_index
+        WHERE isTrashed = 0 AND isHidden = 0
+          AND (:includeVideos = 1 OR isVideo = 0)
+          AND (:videosOnly = 0 OR isVideo = 1)
+          AND (
+            :query = '' OR
+            displayName LIKE '%' || :query || '%' ESCAPE '\' OR
+            albumName LIKE '%' || :query || '%' ESCAPE '\' OR
+            COALESCE(ocrText, '') LIKE '%' || :query || '%' ESCAPE '\'
+          )
+        ORDER BY dateAdded DESC
+        LIMIT :limit
+    """)
+    suspend fun searchMedia(query: String, includeVideos: Int, videosOnly: Int, limit: Int): List<MediaEntity>
+
     @Query("SELECT * FROM media_index WHERE isTrashed = 0 AND isHidden = 0 ORDER BY dateAdded DESC")
     fun getAllMediaBlocking(): List<MediaEntity>
 

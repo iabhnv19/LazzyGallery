@@ -26,29 +26,14 @@ class MediaStoreThumbnailFetcher(
 
     override suspend fun fetch(): FetchResult? = withContext(Dispatchers.IO) {
         // 1. Use Android's system pre-rendered thumbnail provider first (Android Q+).
+        // Return the bitmap directly to avoid extra compress/decode work on the critical
+        // first-scroll path (that caused jank and GC pressure).
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             try {
-                val rawBitmap = context.contentResolver.loadThumbnail(uri, AndroidSize(300, 300), null)
-                if (rawBitmap != null) {
-                    // Compress to WebP format for memory & disk footprint reduction (40-50% savings)
-                    val stream = java.io.ByteArrayOutputStream()
-                    val format = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) Bitmap.CompressFormat.WEBP_LOSSY else Bitmap.CompressFormat.JPEG
-                    rawBitmap.compress(format, 85, stream)
-                    val webpBytes = stream.toByteArray()
-
-                    // inBitmap memory pooling via BitmapPool
-                    val pooledBitmap = BitmapPool.obtain(rawBitmap.width, rawBitmap.height)
-                    val decoded = android.graphics.BitmapFactory.decodeByteArray(
-                        webpBytes, 0, webpBytes.size,
-                        android.graphics.BitmapFactory.Options().apply {
-                            inBitmap = pooledBitmap
-                            inMutable = true
-                        }
-                    ) ?: rawBitmap
-
-                    val drawable = BitmapDrawable(context.resources, decoded)
+                val bitmap = context.contentResolver.loadThumbnail(uri, AndroidSize(300, 300), null)
+                if (bitmap != null) {
                     return@withContext DrawableResult(
-                        drawable = drawable,
+                        drawable = BitmapDrawable(context.resources, bitmap),
                         isSampled = true,
                         dataSource = DataSource.DISK
                     )
@@ -56,7 +41,7 @@ class MediaStoreThumbnailFetcher(
             } catch (_: Throwable) { }
         }
 
-        // 2. Fallback to native Rust decoding if system thumbnail misses (raw RGBA8888, zero JPEG re-encode).
+        // 2. Fallback to native Rust decoding if system thumbnail misses (raw RGBA8888).
         try {
             val pfd = context.contentResolver.openFileDescriptor(uri, "r")
             if (pfd != null) {
@@ -70,11 +55,10 @@ class MediaStoreThumbnailFetcher(
                     val h = header.int
                     val expectedSize = 8 + w * h * 4
                     if (w > 0 && h > 0 && rgbaBytes.size >= expectedSize) {
-                        val pooledBitmap = BitmapPool.obtain(w, h)
-                        pooledBitmap.copyPixelsFromBuffer(java.nio.ByteBuffer.wrap(rgbaBytes, 8, w * h * 4))
-                        val drawable = BitmapDrawable(context.resources, pooledBitmap)
+                        val bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+                        bitmap.copyPixelsFromBuffer(java.nio.ByteBuffer.wrap(rgbaBytes, 8, w * h * 4))
                         return@withContext DrawableResult(
-                            drawable = drawable,
+                            drawable = BitmapDrawable(context.resources, bitmap),
                             isSampled = true,
                             dataSource = DataSource.DISK
                         )

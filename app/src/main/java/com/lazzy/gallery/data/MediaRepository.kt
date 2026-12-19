@@ -46,12 +46,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-// Keep the latest list available while screens are changing.
-object GlobalMediaCache {
-    var cachedMedia: List<MediaModel> = emptyList()
-    var isInitialized: Boolean = false
-}
-
+// (Removed unused in-memory global media cache; Room/Paging are the source of truth.)
 class MediaRepository(context: Context) {
 
     private val context: Context = context.applicationContext
@@ -155,99 +150,7 @@ class MediaRepository(context: Context) {
         return set.mapNotNull { it.toLongOrNull() }.toSet()
     }
 
-    fun getCachedMediaSync(): List<MediaModel> {
-        if (GlobalMediaCache.isInitialized && GlobalMediaCache.cachedMedia.isNotEmpty()) {
-            return GlobalMediaCache.cachedMedia
-        }
-        // Use the snapshot before falling back to Room.
-        val snapshot = loadSnapshot()
-        if (snapshot.isNotEmpty()) {
-            GlobalMediaCache.cachedMedia = snapshot
-            GlobalMediaCache.isInitialized = true
-            return snapshot
-        }
-
-        // Fall back to Room (load recent batch first for instant startup).
-        try {
-            val entities = mediaDao.getRecentMediaBlocking(120)
-            val favoriteIds = getFavoriteIds()
-            val hiddenIds = getHiddenIds()
-            if (entities.isNotEmpty()) {
-                val result = entities.map { it.toMediaModel().copy(isFavorite = favoriteIds.contains(it.id)) }
-                    .filter { !hiddenIds.contains(it.id) }
-                GlobalMediaCache.cachedMedia = result
-                GlobalMediaCache.isInitialized = true
-                return result
-            }
-        } catch (_: Exception) { }
-
-        return emptyList()
-    }
-
-    private fun saveSnapshot(mediaList: List<MediaModel>) {
-        try {
-            val file = context.cacheDir.resolve("media_snapshot.json")
-            val jsonArray = org.json.JSONArray()
-            mediaList.take(150).forEach { model ->
-                val obj = org.json.JSONObject().apply {
-                    put("id", model.id)
-                    put("uri", model.uri.toString())
-                    put("name", model.displayName)
-                    put("date", model.dateAdded)
-                    put("video", model.isVideo)
-                    put("album", model.albumName)
-                    put("size", model.size)
-                }
-                jsonArray.put(obj)
-            }
-            file.writeText(jsonArray.toString())
-        } catch (_: Exception) { }
-    }
-
-    private fun loadSnapshot(): List<MediaModel> {
-        try {
-            val file = context.cacheDir.resolve("media_snapshot.json")
-            if (!file.exists()) return emptyList()
-            val jsonArray = org.json.JSONArray(file.readText())
-            val list = mutableListOf<MediaModel>()
-            val favoriteIds = getFavoriteIds()
-            val hiddenIds = getHiddenIds()
-            for (i in 0 until jsonArray.length()) {
-                val obj = jsonArray.getJSONObject(i)
-                val id = obj.getLong("id")
-                val uri = Uri.parse(obj.getString("uri"))
-                val name = obj.getString("name")
-                val date = obj.getLong("date")
-                val isVideo = obj.getBoolean("video")
-                val album = obj.getString("album")
-                val size = obj.getLong("size")
-                if (!hiddenIds.contains(id)) {
-                    list.add(
-                        MediaModel(
-                            id = id,
-                            uri = uri,
-                            displayName = name,
-                            dateAdded = date,
-                            dateModified = date,
-                            albumName = album,
-                            isVideo = isVideo,
-                            duration = 0L,
-                            size = size,
-                            width = 0,
-                            height = 0,
-                            mimeType = if (isVideo) "video/*" else "image/*",
-                            orientation = 0,
-                            isFavorite = favoriteIds.contains(id),
-                            isTrashed = false
-                        )
-                    )
-                }
-            }
-            return list
-        } catch (_: Exception) {
-            return emptyList()
-        }
-    }
+    // (removed unused snapshot/global-cache code)
 
     fun toggleFavorite(mediaId: Long): Boolean {
         val current = getFavoriteIds().toMutableSet()
@@ -592,15 +495,7 @@ class MediaRepository(context: Context) {
             }
         }
 
-        if (deletedIds.isNotEmpty() || newOrModifiedIds.isNotEmpty()) {
-            val updatedEntities = try { mediaDao.getAllMedia() } catch (_: Exception) { emptyList() }
-            val favoriteIds = getFavoriteIds()
-            val hiddenIds = getHiddenIds()
-            val updatedModels = updatedEntities.map { it.toMediaModel().copy(isFavorite = favoriteIds.contains(it.id)) }
-                .filter { !hiddenIds.contains(it.id) }
-            GlobalMediaCache.cachedMedia = updatedModels
-            GlobalMediaCache.isInitialized = true
-        }
+        // Room is the source of truth; Paging/Flows will observe changes.
     }
 
     suspend fun hasCachedMedia(): Boolean = withContext(Dispatchers.IO) {
@@ -660,11 +555,51 @@ class MediaRepository(context: Context) {
         if (!includeHidden) {
             cachedModels = cachedModels.filter { !hiddenIds.contains(it.id) }
         }
-        if (!includeHidden) {
-            GlobalMediaCache.cachedMedia = cachedModels
-            GlobalMediaCache.isInitialized = true
-        }
         return@withContext cachedModels
+    }
+
+    suspend fun getMediaById(mediaId: Long): MediaModel? = withContext(Dispatchers.IO) {
+        val favoriteIds = getFavoriteIds()
+        try {
+            mediaDao.getMediaById(mediaId)?.toMediaModel()?.copy(isFavorite = favoriteIds.contains(mediaId))
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    suspend fun searchMedia(
+        query: String,
+        filterType: FilterType = FilterType.ALL,
+        limit: Int = 300
+    ): List<MediaModel> = withContext(Dispatchers.IO) {
+        val favoriteIds = getFavoriteIds()
+        val hiddenIds = getHiddenIds()
+        val hiddenAlbums = getHiddenAlbums()
+        val q = query.trim().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        val includeVideos = if (filterType == FilterType.IMAGES_ONLY) 0 else 1
+        val videosOnly = if (filterType == FilterType.VIDEOS_ONLY) 1 else 0
+        val base = try {
+            if (q.isEmpty() && filterType == FilterType.ALL) {
+                mediaDao.getRecentMediaBlocking(limit)
+            } else {
+                mediaDao.searchMedia(q, includeVideos, videosOnly, limit)
+            }
+        } catch (_: Exception) {
+            emptyList()
+        }
+        base.asSequence()
+            .map { it.toMediaModel().copy(isFavorite = favoriteIds.contains(it.id)) }
+            .filter { !hiddenIds.contains(it.id) && !hiddenAlbums.contains(it.albumName) }
+            .filter { model ->
+                when (filterType) {
+                    FilterType.ALL -> true
+                    FilterType.IMAGES_ONLY -> !model.isVideo
+                    FilterType.VIDEOS_ONLY -> model.isVideo
+                    FilterType.FAVORITES -> model.isFavorite
+                    FilterType.SCREENSHOTS -> model.albumName.contains("screenshot", ignoreCase = true) || model.displayName.contains("screenshot", ignoreCase = true)
+                }
+            }
+            .toList()
     }
 
     fun observeAllMediaFlow(): Flow<List<MediaModel>> {
@@ -709,12 +644,20 @@ class MediaRepository(context: Context) {
             SortOrder.SIZE_DESC -> "size DESC"
             SortOrder.SIZE_ASC -> "size ASC"
         }
-        val sql = "SELECT * FROM media_index WHERE isTrashed = 0 AND isHidden = 0 ORDER BY $orderClause"
+        // Push hidden filtering into SQL: pages stay dense and we avoid filtering post-paging.
+        val clauses = mutableListOf("isTrashed = 0", "isHidden = 0")
+        if (hiddenIds.isNotEmpty()) {
+            clauses.add("id NOT IN (${hiddenIds.joinToString(",")})")
+        }
+        if (hiddenAlbums.isNotEmpty()) {
+            clauses.add("albumName NOT IN (${hiddenAlbums.joinToString(",") { "'${it.replace("'", "''")}'" }})")
+        }
+        val sql = "SELECT * FROM media_index WHERE ${clauses.joinToString(" AND ")} ORDER BY $orderClause"
         return Pager(
             config = PagingConfig(
-                pageSize = 40,
-                prefetchDistance = 30,
-                initialLoadSize = 60,
+                pageSize = 30,
+                prefetchDistance = 12,
+                initialLoadSize = 30,
                 enablePlaceholders = false
             ),
             pagingSourceFactory = {
@@ -723,8 +666,6 @@ class MediaRepository(context: Context) {
         ).flow.map { pagingData ->
             pagingData.map { entity ->
                 entity.toMediaModel().copy(isFavorite = favoriteIds.contains(entity.id))
-            }.filter { model ->
-                !hiddenIds.contains(model.id) && !hiddenAlbums.contains(model.albumName)
             }
         }
     }

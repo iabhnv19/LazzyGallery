@@ -1,6 +1,7 @@
 package com.lazzy.gallery.ui.screens
 
 import android.app.PendingIntent
+import androidx.activity.compose.ReportDrawnWhen
 import androidx.compose.animation.AnimatedVisibilityScope
 import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.animation.SharedTransitionScope
@@ -47,6 +48,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import coil.request.CachePolicy
 import coil.request.ImageRequest
@@ -60,6 +62,7 @@ import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -99,12 +102,16 @@ fun RecentPhotosScreen(
     onIntentSenderRequest: (PendingIntent) -> Unit
 ) {
     val pagedMediaItems = viewModel.pagedMediaItems.collectAsLazyPagingItems()
+    // Let Macrobenchmark/BaselineProfileRule know when the first grid page is actually drawn.
+    ReportDrawnWhen { pagedMediaItems.itemCount > 0 }
     val context = LocalContext.current
     val isInitialLoadComplete by viewModel.isInitialLoadComplete.collectAsState()
     val selectedIds by viewModel.selectedIds.collectAsState()
     val isSelectionMode by viewModel.isSelectionMode.collectAsState()
     val currentSort by viewModel.sortOrder.collectAsState()
     val libraryColumns by viewModel.libraryColumns.collectAsState()
+    val selectedIdsState = rememberUpdatedState(selectedIds)
+    val isSelectionModeState = rememberUpdatedState(isSelectionMode)
     val primaryColor = MaterialTheme.colorScheme.primary
     val headerBackground = primaryColor.copy(alpha = 0.22f).compositeOver(MaterialTheme.colorScheme.background)
     var showSortMenu by remember { mutableStateOf(false) }
@@ -226,14 +233,18 @@ fun RecentPhotosScreen(
                 } else {
                     val gridState = rememberLazyGridState()
                     val currentViewedId by viewModel.currentViewedMediaId.collectAsState()
+                    val currentViewedIndex by viewModel.currentViewedIndex.collectAsState()
+                    val pagedMediaItemsState = rememberUpdatedState(pagedMediaItems)
 
+                    // Prefetch a small batch ahead after scrolling settles, without competing too much
+                    // with on-screen thumbnail decode work during the initial scroll.
                     LaunchedEffect(gridState.isScrollInProgress) {
                         if (!gridState.isScrollInProgress) {
                             val visibleItems = gridState.layoutInfo.visibleItemsInfo
                             val lastItemIndex = visibleItems.lastOrNull()?.index ?: return@LaunchedEffect
                             val itemCount = pagedMediaItems.itemCount
                             if (lastItemIndex + 1 < itemCount) {
-                                val targetEndIndex = minOf(lastItemIndex + 30, itemCount - 1)
+                                val targetEndIndex = minOf(lastItemIndex + 12, itemCount - 1)
                                 val imageLoader = coil.Coil.imageLoader(context)
                                 coroutineScope.launch(Dispatchers.IO) {
                                     for (i in (lastItemIndex + 1)..targetEndIndex) {
@@ -254,17 +265,18 @@ fun RecentPhotosScreen(
                         }
                     }
 
-                    LaunchedEffect(currentViewedId) {
-                        currentViewedId?.let { id ->
-                            val index = (0 until pagedMediaItems.itemCount).firstOrNull { pagedMediaItems[it]?.id == id } ?: -1
-                            if (index >= 0) {
-                                gridState.scrollToItem(index)
-                            }
+                    LaunchedEffect(currentViewedId, currentViewedIndex) {
+                        val index = currentViewedIndex.takeIf { it >= 0 } ?: return@LaunchedEffect
+                        val visible = gridState.layoutInfo.visibleItemsInfo
+                        val isVisible = visible.any { it.index == index }
+                        if (!isVisible) {
+                            gridState.scrollToItem(index)
                         }
                     }
 
                     LaunchedEffect(autoScrollSpeed) {
                         if (autoScrollSpeed != 0f) {
+                            var lastAppliedRange: IntRange? = null
                             while (isActive && autoScrollSpeed != 0f) {
                                 gridState.scrollBy(autoScrollSpeed)
                                 currentDragPosition?.let { pos ->
@@ -272,13 +284,20 @@ fun RecentPhotosScreen(
                                         if (dragStartIndex >= 0) {
                                             val start = min(dragStartIndex, idx)
                                             val end = max(dragStartIndex, idx)
-                                            val rangeIds = (start..end).mapNotNull { pagedMediaItems[it]?.id }.toSet()
-                                            val updated = if (isSelectingRange) {
-                                                initialSelectedIdsOnDrag + rangeIds
-                                            } else {
-                                                initialSelectedIdsOnDrag - rangeIds
+                                            val range = start..end
+                                            if (range != lastAppliedRange) {
+                                                lastAppliedRange = range
+                                                val items = pagedMediaItemsState.value
+                                                val rangeIds = (start..end).mapNotNull { i ->
+                                                    try { items.peek(i)?.id } catch (_: Exception) { null }
+                                                }.toSet()
+                                                val updated = if (isSelectingRange) {
+                                                    initialSelectedIdsOnDrag + rangeIds
+                                                } else {
+                                                    initialSelectedIdsOnDrag - rangeIds
+                                                }
+                                                viewModel.setSelectedIds(updated)
                                             }
-                                            viewModel.setSelectedIds(updated)
                                         }
                                     }
                                 }
@@ -291,6 +310,7 @@ fun RecentPhotosScreen(
                         Modifier
                             .fillMaxSize()
                             .padding(horizontal = 8.dp)
+                            .testTag("library_grid")
                             .pointerInput(isSelectionMode) {
                                 val viewConfig = viewConfiguration
                                 val holdTimeout = 160L
@@ -395,6 +415,7 @@ fun RecentPhotosScreen(
                         Modifier
                             .fillMaxSize()
                             .padding(horizontal = 8.dp)
+                            .testTag("library_grid")
                             .pointerInput(libraryColumns) {
                                 detectTransformGestures { _, _, zoom, _ ->
                                     pinchScale *= zoom
@@ -441,12 +462,12 @@ fun RecentPhotosScreen(
                         ) { index ->
                             val item = pagedMediaItems[index] ?: return@items
                             val isSelected = selectedIds.contains(item.id)
-                            val onClick = remember(item.id, isSelectionMode) {
+                            val onClick = remember(item.id) {
                                 {
-                                    if (isSelectionMode) {
+                                    if (isSelectionModeState.value) {
                                         viewModel.toggleSelection(item.id)
                                     } else {
-                                        viewModel.setCurrentViewedMediaId(item.id)
+                                        viewModel.setCurrentViewedMedia(item.id, index)
                                         onMediaClick(item.id)
                                     }
                                 }

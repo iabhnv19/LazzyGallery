@@ -158,6 +158,24 @@ Build a release APK with:
 
 For Windows, use `gradlew.bat assembleRelease`.
 
+### Baseline Profile
+
+The `:baselineprofile` module generates a startup profile and a scroll profile for the library grid.
+Generation requires a connected device/emulator on API 33+ (or a rooted device) with media files present.
+
+```bash
+# Generate and copy the profile into app/src/release/generated/baselineProfiles
+./gradlew :app:generateReleaseBaselineProfile
+
+# Then build the release APK that ships the profile
+./gradlew assembleRelease
+```
+
+On Windows, use `gradlew.bat` instead of `./gradlew`.
+
+`RecentPhotosScreen` calls `ReportDrawnWhen` once the first page is drawn, so the profile includes the
+initial grid population path. The generated profile is packaged by `profileinstaller` into release builds.
+
 ## How to use
 
 ### Customize Bottom-Right Nav Button

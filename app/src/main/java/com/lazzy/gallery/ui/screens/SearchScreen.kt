@@ -101,7 +101,7 @@ fun SearchScreen(
     val focusRequester = remember { FocusRequester() }
     val focusManager = LocalFocusManager.current
 
-    val mediaItems by viewModel.mediaItems.collectAsState()
+    val filteredItems by viewModel.searchResults.collectAsState()
     val ocrStatus by viewModel.ocrStatus.collectAsState()
     val persons by viewModel.persons.collectAsState()
     val isScanningFaces by viewModel.isScanningFaces.collectAsState()
@@ -119,48 +119,10 @@ fun SearchScreen(
         }
     }
 
-    val filteredItems = remember(searchQuery, selectedCategory, mediaItems) {
-        var list = mediaItems
-
-        if (selectedCategory != "All") {
-            list = list.filter { item ->
-                when (selectedCategory) {
-                    "Documents & Receipts", "Documents" -> {
-                        val text = ((item.ocrText ?: "") + " " + item.displayName + " " + item.albumName).lowercase()
-                        text.contains("receipt") || text.contains("invoice") || text.contains("total") ||
-                                text.contains("document") || text.contains("id") || text.contains("card") || text.contains("bill")
-                    }
-                    "Screenshots" -> item.albumName.contains("screenshot", ignoreCase = true) || item.displayName.contains("screenshot", ignoreCase = true)
-                    "Pets" -> {
-                        val text = ((item.ocrText ?: "") + " " + item.displayName + " " + item.albumName).lowercase()
-                        text.contains("dog") || text.contains("cat") || text.contains("pet") || text.contains("animal") || text.contains("puppy") || text.contains("kitten")
-                    }
-                    "Food" -> {
-                        val text = ((item.ocrText ?: "") + " " + item.displayName + " " + item.albumName).lowercase()
-                        text.contains("food") || text.contains("restaurant") || text.contains("menu") || text.contains("cafe") || text.contains("dish") || text.contains("meal")
-                    }
-                    "Nature" -> {
-                        val text = ((item.ocrText ?: "") + " " + item.displayName + " " + item.albumName).lowercase()
-                        text.contains("nature") || text.contains("sunset") || text.contains("mountain") || text.contains("beach") || text.contains("forest") || text.contains("sky")
-                    }
-                    "Selfies" -> item.width > 0 && item.height > 0 && item.height > item.width * 1.3
-                    "Has Text" -> !item.ocrText.isNullOrBlank()
-                    "Videos" -> item.isVideo
-                    else -> FaceDetectionHelper.categorizeMedia(item) == selectedCategory
-                }
-            }
-        }
-
-        if (searchQuery.isBlank()) {
-            list
-        } else {
-            list.filter { item ->
-                item.displayName.contains(searchQuery, ignoreCase = true) ||
-                        item.albumName.contains(searchQuery, ignoreCase = true) ||
-                        item.mimeType.contains(searchQuery, ignoreCase = true) ||
-                        (item.ocrText?.contains(searchQuery, ignoreCase = true) == true)
-            }
-        }
+    LaunchedEffect(searchQuery, selectedCategory) {
+        // Debounce text input; category taps apply immediately.
+        if (searchQuery.isNotBlank()) kotlinx.coroutines.delay(250)
+        viewModel.searchMedia(searchQuery, selectedCategory)
     }
 
     val primaryColor = MaterialTheme.colorScheme.primary

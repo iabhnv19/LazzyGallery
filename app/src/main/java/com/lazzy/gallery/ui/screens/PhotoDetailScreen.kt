@@ -143,34 +143,14 @@ fun PhotoDetailScreen(
     onBack: () -> Unit,
     onIntentSenderRequest: (PendingIntent) -> Unit
 ) {
-    val rawAll by viewModel.mediaItems.collectAsState()
-    val albumMedia by viewModel.albumMediaItems.collectAsState()
-    val favoritesMedia by viewModel.favoriteMediaItems.collectAsState()
-    val trashedMedia by viewModel.trashedItems.collectAsState()
+    val detailMedia by viewModel.detailMediaItems.collectAsState()
     val albums by viewModel.albums.collectAsState()
 
-    val mediaItems = remember(rawAll, albumMedia, favoritesMedia, trashedMedia, albumName, source, mediaId) {
-        val list = when (source) {
-            "album" -> {
-                val decoded = if (albumName.isNotBlank()) {
-                    try { java.net.URLDecoder.decode(albumName, "UTF-8") } catch (_: Exception) { albumName }
-                } else ""
-                if (decoded.isNotBlank()) {
-                    val filtered = rawAll.filter { it.albumName.equals(decoded, ignoreCase = true) }
-                    if (filtered.isNotEmpty()) filtered else albumMedia
-                } else {
-                    albumMedia
-                }
-            }
-            "favorites" -> {
-                val favs = favoritesMedia.ifEmpty { rawAll.filter { it.isFavorite } }
-                if (favs.isNotEmpty()) favs else rawAll
-            }
-            "bin" -> trashedMedia
-            else -> rawAll
-        }
-        if (list.any { it.id == mediaId }) list else rawAll
+    LaunchedEffect(source, albumName) {
+        viewModel.loadDetailMedia(source = source, albumName = albumName)
     }
+
+    val mediaItems = detailMedia
 
     val initialIndex = remember(mediaId, mediaItems) {
         mediaItems.indexOfFirst { it.id == mediaId }.coerceAtLeast(0)
@@ -230,8 +210,8 @@ fun PhotoDetailScreen(
         onDispose { }
     }
 
-    LaunchedEffect(currentMedia.id) {
-        viewModel.setCurrentViewedMediaId(currentMedia.id)
+    LaunchedEffect(currentMedia.id, pagerState.currentPage) {
+        viewModel.setCurrentViewedMedia(currentMedia.id, if (source == "recent") pagerState.currentPage else -1)
         isAmbientLoaded = false
         isMotionPhoto = false
         motionVideoFile = null

@@ -49,9 +49,10 @@ data class DuplicateStatus(
 class MediaViewModel(private val repository: MediaRepository) : ViewModel() {
 
     private val mediaLoadMutex = Mutex()
+    @Volatile
+    private var lastResumeSyncMs: Long = 0L
 
-    // Media before sorting and filtering.
-    private val _rawMediaItems = MutableStateFlow<List<MediaModel>>(emptyList())
+    // No full-library in-memory list is kept; screens use paged/scoped queries.
     private val _isInitialLoadComplete = MutableStateFlow(false)
     val isInitialLoadComplete: StateFlow<Boolean> = _isInitialLoadComplete
 
@@ -83,6 +84,9 @@ class MediaViewModel(private val repository: MediaRepository) : ViewModel() {
 
     private val _currentViewedMediaId = MutableStateFlow<Long?>(null)
     val currentViewedMediaId: StateFlow<Long?> = _currentViewedMediaId
+
+    private val _currentViewedIndex = MutableStateFlow(-1)
+    val currentViewedIndex: StateFlow<Int> = _currentViewedIndex
 
     private val _libraryColumns = MutableStateFlow(repository.getLibraryColumns())
     val libraryColumns: StateFlow<Int> = _libraryColumns
@@ -270,52 +274,88 @@ class MediaViewModel(private val repository: MediaRepository) : ViewModel() {
     fun scanFaces(force: Boolean = false) {
         if (_isScanningFaces.value || (!force && persons.value.isNotEmpty())) return
         viewModelScope.launch(Dispatchers.IO) {
+            // Let initial UI/frame rendering settle before expensive ML work.
+            kotlinx.coroutines.delay(2_000)
             _isScanningFaces.value = true
             repository.scanFacesForMedia(30)
             _isScanningFaces.value = false
         }
     }
 
-    fun setCurrentViewedMediaId(id: Long?) {
+    fun setCurrentViewedMedia(id: Long?, index: Int = -1) {
         _currentViewedMediaId.value = id
+        _currentViewedIndex.value = index
     }
 
-    val mediaItems: StateFlow<List<MediaModel>> = combine(
-        repository.observeAllMediaFlow(),
-        _rawMediaItems,
-        _sortOrder,
-        _filterType
-    ) { dbItems, rawOverride, sort, filter ->
-        val items = if (dbItems.isNotEmpty()) dbItems else rawOverride
-        val filtered = when (filter) {
-            FilterType.ALL -> items
-            FilterType.IMAGES_ONLY -> items.filter { !it.isVideo }
-            FilterType.VIDEOS_ONLY -> items.filter { it.isVideo }
-            FilterType.FAVORITES -> items.filter { it.isFavorite }
-            FilterType.SCREENSHOTS -> items.filter { it.albumName.contains("screenshot", ignoreCase = true) || it.displayName.contains("screenshot", ignoreCase = true) }
-        }
+    fun setCurrentViewedMediaId(id: Long?) {
+        setCurrentViewedMedia(id, -1)
+    }
 
-        if (sort == SortOrder.DATE_DESC) {
-            filtered
-        } else {
-            when (sort) {
-                SortOrder.DATE_ASC -> filtered.sortedBy { it.dateAdded }
-                SortOrder.NAME_ASC -> filtered.sortedBy { it.displayName.lowercase() }
-                SortOrder.NAME_DESC -> filtered.sortedByDescending { it.displayName.lowercase() }
-                SortOrder.SIZE_DESC -> filtered.sortedBy { it.size }
-                SortOrder.SIZE_ASC -> filtered.sortedBy { it.size }
-                else -> filtered
+    // Scoped detail/search data (avoid keeping/observing the full library in memory).
+    private val _detailMediaItems = MutableStateFlow<List<MediaModel>>(emptyList())
+    val detailMediaItems: StateFlow<List<MediaModel>> = _detailMediaItems
+
+    private val _searchResults = MutableStateFlow<List<MediaModel>>(emptyList())
+    val searchResults: StateFlow<List<MediaModel>> = _searchResults
+
+    fun loadDetailMedia(source: String = "", albumName: String = "") {
+        viewModelScope.launch(Dispatchers.IO) {
+            val decodedAlbum = if (albumName.isNotBlank()) {
+                try { java.net.URLDecoder.decode(albumName, "UTF-8") } catch (_: Exception) { albumName }
+            } else ""
+            val items = when (source) {
+                "album" -> if (decodedAlbum.isNotBlank()) repository.fetchMediaByAlbum(decodedAlbum) else repository.searchMedia("", FilterType.ALL, 1500)
+                "favorites" -> repository.searchMedia("", FilterType.FAVORITES, 2000)
+                "bin" -> repository.fetchAllMedia(includeTrashed = true).filter { it.isTrashed }
+                "person" -> _personMediaItems.value
+                else -> repository.searchMedia("", FilterType.ALL, 1500)
             }
+            _detailMediaItems.value = items
         }
     }
-    .flowOn(Dispatchers.Default)
-    .conflate()
-    .distinctUntilChanged()
-    .stateIn(
-        viewModelScope,
-        SharingStarted.WhileSubscribed(5_000),
-        emptyList()
-    )
+
+    fun searchMedia(query: String, category: String = "All") {
+        viewModelScope.launch(Dispatchers.IO) {
+            val q = query.trim()
+            // Use DB for text + coarse type filters; apply remaining category rules in-memory on bounded result.
+            val baseFilter = when (category) {
+                "Videos" -> FilterType.VIDEOS_ONLY
+                "Favorites" -> FilterType.FAVORITES
+                "Screenshots" -> FilterType.SCREENSHOTS
+                else -> FilterType.ALL
+            }
+            val base = repository.searchMedia(q, baseFilter, limit = if (q.isBlank() && category == "All") 120 else 400)
+            val filtered = if (category in listOf("All", "Videos", "Favorites", "Screenshots")) {
+                base
+            } else {
+                base.filter { item ->
+                    when (category) {
+                        "Documents & Receipts", "Documents" -> {
+                            val text = ((item.ocrText ?: "") + " " + item.displayName + " " + item.albumName).lowercase()
+                            text.contains("receipt") || text.contains("invoice") || text.contains("total") ||
+                                text.contains("document") || text.contains("id") || text.contains("card") || text.contains("bill")
+                        }
+                        "Pets" -> {
+                            val text = ((item.ocrText ?: "") + " " + item.displayName + " " + item.albumName).lowercase()
+                            text.contains("dog") || text.contains("cat") || text.contains("pet") || text.contains("animal") || text.contains("puppy") || text.contains("kitten")
+                        }
+                        "Food" -> {
+                            val text = ((item.ocrText ?: "") + " " + item.displayName + " " + item.albumName).lowercase()
+                            text.contains("food") || text.contains("restaurant") || text.contains("menu") || text.contains("cafe") || text.contains("dish") || text.contains("meal")
+                        }
+                        "Nature" -> {
+                            val text = ((item.ocrText ?: "") + " " + item.displayName + " " + item.albumName).lowercase()
+                            text.contains("nature") || text.contains("sunset") || text.contains("mountain") || text.contains("beach") || text.contains("forest") || text.contains("sky")
+                        }
+                        "Selfies" -> item.width > 0 && item.height > 0 && item.height > item.width * 1.3
+                        "Has Text" -> !item.ocrText.isNullOrBlank()
+                        else -> com.lazzy.gallery.data.FaceDetectionHelper.categorizeMedia(item) == category
+                    }
+                }
+            }
+            _searchResults.value = filtered
+        }
+    }
 
     @OptIn(ExperimentalCoroutinesApi::class)
     val pagedMediaItems: Flow<PagingData<MediaModel>> = _sortOrder
@@ -333,17 +373,11 @@ class MediaViewModel(private val repository: MediaRepository) : ViewModel() {
                 }
             }
 
-            launch {
-                try {
-                    repository.scanFacesForMedia(30)
-                } catch (_: Exception) { }
-            }
-
             _isInitialLoadComplete.value = true
 
-            // Sync with MediaStore in background after 15 seconds so cold startup is 100% instantaneous.
+            // Sync with MediaStore in background after startup settles so first scroll stays smooth.
             launch {
-                kotlinx.coroutines.delay(15_000)
+                kotlinx.coroutines.delay(20_000)
                 try {
                     repository.syncMediaStoreWithRoom()
                 } catch (_: Exception) { }
@@ -351,7 +385,7 @@ class MediaViewModel(private val repository: MediaRepository) : ViewModel() {
 
             // Listen for external MediaStore changes.
             launch {
-                kotlinx.coroutines.delay(20_000)
+                kotlinx.coroutines.delay(25_000)
                 repository.observeMediaStoreChanges().collect {
                     repository.syncMediaStoreWithRoom()
                 }
@@ -362,8 +396,6 @@ class MediaViewModel(private val repository: MediaRepository) : ViewModel() {
     fun forceRefreshMediaStore() {
         viewModelScope.launch(Dispatchers.IO) {
             repository.syncMediaStoreWithRoom(force = true)
-            val loaded = repository.fetchAllMedia()
-            updateMediaState(loaded)
             _isInitialLoadComplete.value = true
         }
     }
@@ -371,12 +403,6 @@ class MediaViewModel(private val repository: MediaRepository) : ViewModel() {
     fun loadMedia(publishLoadedState: Boolean = true) {
         viewModelScope.launch(Dispatchers.IO) {
             mediaLoadMutex.withLock {
-                val loaded = repository.fetchAllMedia()
-                if (publishLoadedState || _rawMediaItems.value.isEmpty()) {
-                    if (_rawMediaItems.value != loaded) {
-                        updateMediaState(loaded)
-                    }
-                }
                 _isInitialLoadComplete.value = true
             }
         }
@@ -385,28 +411,20 @@ class MediaViewModel(private val repository: MediaRepository) : ViewModel() {
     /** Rechecks MediaStore when the activity returns to the foreground. */
     fun refreshOnResume() {
         viewModelScope.launch(Dispatchers.IO) {
+            val now = System.currentTimeMillis()
+            if (now - lastResumeSyncMs < 30_000L) return@launch
+            lastResumeSyncMs = now
             repository.syncMediaStoreWithRoom()
-        }
-    }
-
-    private fun updateMediaState(list: List<MediaModel>) {
-        if (_rawMediaItems.value == list) return
-        _rawMediaItems.value = list
-        val favs = list.filter { it.isFavorite }
-        if (_favoriteMediaItems.value != favs) {
-            _favoriteMediaItems.value = favs
         }
     }
 
     fun togglePinAlbum(albumName: String) {
         repository.togglePinAlbum(albumName)
-        recomputeAlbums(_rawMediaItems.value)
     }
 
     fun toggleHideAlbum(albumName: String) {
         repository.toggleHideAlbum(albumName)
-        recomputeAlbums(_rawMediaItems.value)
-        loadMedia()
+        // Albums flow/paging reflect hidden albums on next refresh/sync.
     }
 
     suspend fun getAlbumInfo(albumName: String): AlbumInfo {
@@ -420,44 +438,10 @@ class MediaViewModel(private val repository: MediaRepository) : ViewModel() {
         return repository.createTrashIntent(uris, true) ?: repository.createDeleteIntent(uris)
     }
 
-    private fun recomputeAlbums(list: List<MediaModel>) {
-        viewModelScope.launch(Dispatchers.IO) {
-            val pinned = repository.getPinnedAlbums()
-            val hidden = repository.getHiddenAlbums()
-            val computed = list
-                .filter { !hidden.contains(it.albumName) }
-                .groupBy { it.albumName }
-                .mapNotNull { (name, media) ->
-                    media.firstOrNull()?.let { first ->
-                        Album(
-                            name = name,
-                            coverUri = first.uri,
-                            mediaCount = media.size,
-                            isPinned = pinned.contains(name)
-                        )
-                    }
-                }
-                .sortedWith(
-                    compareByDescending<Album> { it.isPinned }
-                        .thenByDescending { it.mediaCount }
-                )
-            if (_albums.value != computed) {
-                _albums.value = computed
-            }
-        }
-    }
-
     fun loadAlbumMedia(albumName: String) {
-        // Show the current library before querying Room.
-        val inMemory = _rawMediaItems.value.filter { it.albumName == albumName }
-        if (inMemory.isNotEmpty()) {
-            _albumMediaItems.value = inMemory
-        }
         viewModelScope.launch(Dispatchers.IO) {
             val loaded = repository.fetchMediaByAlbum(albumName)
-            if (loaded.isNotEmpty()) {
-                _albumMediaItems.value = loaded
-            }
+            _albumMediaItems.value = loaded
         }
     }
 
