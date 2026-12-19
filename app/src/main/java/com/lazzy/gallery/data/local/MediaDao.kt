@@ -11,6 +11,8 @@ import kotlinx.coroutines.flow.Flow
 
 data class MediaIdModified(val id: Long, val dateModified: Long)
 
+data class MediaExifCandidate(val id: Long, val uriString: String)
+
 data class AlbumSummaryRow(
     val albumName: String,
     val coverUriString: String,
@@ -131,6 +133,57 @@ interface MediaDao {
     @Query("UPDATE media_index SET pHash = :hash WHERE id = :id")
     suspend fun updatePHash(id: Long, hash: Long)
 
+    @Query("""
+        SELECT id, uriString FROM media_index
+        WHERE isVideo = 0 AND cameraModel IS NULL
+        ORDER BY dateAdded DESC
+        LIMIT :limit
+    """)
+    suspend fun getMediaMissingExif(limit: Int): List<MediaExifCandidate>
+
+    @Query("""
+        SELECT * FROM media_index
+        WHERE isVideo = 0 AND isTrashed = 0 AND isHidden = 0 AND facesScanned = 0
+        ORDER BY dateAdded DESC
+        LIMIT :limit
+    """)
+    suspend fun getMediaPendingFaceScan(limit: Int): List<MediaEntity>
+
+    @Query("SELECT COUNT(*) FROM media_index WHERE isVideo = 0 AND isTrashed = 0 AND isHidden = 0 AND facesScanned = 0")
+    suspend fun getPendingFaceScanCount(): Int
+
+    @Query("UPDATE media_index SET facesScanned = 1 WHERE id = :id")
+    suspend fun markFaceScanned(id: Long)
+
+    @Query("UPDATE persons SET faceCount = (SELECT COUNT(*) FROM media_faces f WHERE f.personId = persons.personId)")
+    suspend fun recalculatePersonFaceCounts()
+
+    @Query("UPDATE persons SET coverUriString = (SELECT m.uriString FROM media_index m JOIN media_faces f ON m.id = f.mediaId WHERE f.personId = persons.personId AND m.isTrashed = 0 AND m.isHidden = 0 ORDER BY m.dateAdded DESC LIMIT 1) WHERE EXISTS (SELECT 1 FROM media_faces f WHERE f.personId = persons.personId)")
+    suspend fun recalculatePersonCovers()
+
+    @Query("UPDATE persons SET faceEmbedding = :faceEmbedding WHERE personId = :personId")
+    suspend fun updatePersonEmbedding(personId: Long, faceEmbedding: ByteArray?)
+
+    @Query("""
+        UPDATE media_index SET
+            cameraModel = :cameraModel,
+            lensModel = :lensModel,
+            aperture = :aperture,
+            iso = :iso,
+            exposureTime = :exposureTime,
+            focalLength = :focalLength
+        WHERE id = :id
+    """)
+    suspend fun updateExif(
+        id: Long,
+        cameraModel: String?,
+        lensModel: String?,
+        aperture: String?,
+        iso: String?,
+        exposureTime: String?,
+        focalLength: String?
+    )
+
     @Query("SELECT COUNT(*) FROM media_index WHERE ocrText IS NOT NULL AND ocrText != ''")
     suspend fun getOcrIndexedCount(): Int
 
@@ -156,9 +209,9 @@ interface MediaDao {
     suspend fun insertMediaFaces(faces: List<MediaFaceEntity>)
 
     @Query("""
-        SELECT m.* FROM media_index m 
-        JOIN media_faces f ON m.id = f.mediaId 
-        WHERE f.personId = :personId AND m.isTrashed = 0 AND m.isHidden = 0 
+        SELECT DISTINCT m.* FROM media_index m
+        JOIN media_faces f ON m.id = f.mediaId
+        WHERE f.personId = :personId AND m.isTrashed = 0 AND m.isHidden = 0
         ORDER BY m.dateAdded DESC
     """)
     suspend fun getMediaByPersonId(personId: Long): List<MediaEntity>

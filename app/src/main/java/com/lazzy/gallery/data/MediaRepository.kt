@@ -421,6 +421,10 @@ class MediaRepository(context: Context) {
             syncMediaStoreWithRoomInternal()
             lastSyncTimeMs = System.currentTimeMillis()
         }
+
+        // Fill stored EXIF gradually off the scroll path. A small bounded batch
+        // keeps background sync cheap even for very large libraries.
+        backfillExifMetadata(120)
     }
 
     private suspend fun syncMediaStoreWithRoomInternal() {
@@ -897,36 +901,134 @@ class MediaRepository(context: Context) {
         }
     }
 
-    fun getExifInfo(media: MediaModel): ExifMetadata {
+    private data class NativeExifInfo(
+        val cameraModel: String?,
+        val lensModel: String?,
+        val aperture: String?,
+        val iso: String?,
+        val exposureTime: String?,
+        val focalLength: String?
+    )
+
+    private fun parseNativeExif(json: String?): NativeExifInfo? {
+        if (json.isNullOrBlank()) return null
+        return try {
+            val obj = org.json.JSONObject(json)
+            fun str(key: String): String? =
+                if (obj.isNull(key)) null else obj.optString(key).takeIf { it.isNotBlank() }
+
+            NativeExifInfo(
+                cameraModel = str("camera_model"),
+                lensModel = str("lens_model"),
+                aperture = str("aperture"),
+                iso = str("iso"),
+                exposureTime = str("exposure_time"),
+                focalLength = str("focal_length")
+            )
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    /** Returns null only when the file could not be opened. No EXIF is returned as all-null fields. */
+    private fun readExifFromUri(uri: Uri): NativeExifInfo? {
+        return try {
+            context.contentResolver.openFileDescriptor(uri, "r")?.use { pfd ->
+                parseNativeExif(RustBridge.nativeExtractExif(pfd.fd)) ?: NativeExifInfo(null, null, null, null, null, null)
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun exifValue(value: String?): String = value?.takeIf { it.isNotBlank() } ?: ""
+
+    private fun NativeExifInfo.cameraLabel(): String? =
+        listOfNotNull(cameraModel, lensModel).joinToString(" · ").takeIf { it.isNotBlank() }
+
+    /** Backfills Rust-parsed EXIF in small batches so the scroll path stays untouched. */
+    suspend fun backfillExifMetadata(limit: Int = 120) = withContext(Dispatchers.IO) {
+        val candidates = try {
+            mediaDao.getMediaMissingExif(limit)
+        } catch (_: Exception) {
+            return@withContext
+        }
+
+        for (candidate in candidates) {
+            val info = readExifFromUri(Uri.parse(candidate.uriString)) ?: continue
+            try {
+                mediaDao.updateExif(
+                    id = candidate.id,
+                    cameraModel = exifValue(info.cameraModel),
+                    lensModel = exifValue(info.lensModel),
+                    aperture = exifValue(info.aperture),
+                    iso = exifValue(info.iso),
+                    exposureTime = exifValue(info.exposureTime),
+                    focalLength = exifValue(info.focalLength)
+                )
+            } catch (_: Exception) { }
+        }
+    }
+
+    suspend fun getExifInfo(media: MediaModel): ExifMetadata = withContext(Dispatchers.IO) {
         var cameraModel: String? = null
         var aperture: String? = null
         var iso: String? = null
         var exposureTime: String? = null
         var focalLength: String? = null
 
-        try {
-            context.contentResolver.openFileDescriptor(media.uri, "r")?.use { pfd ->
-                val json = RustBridge.nativeExtractExif(pfd.fd)
-                if (json != null) {
-                    val obj = org.json.JSONObject(json)
-                    if (obj.has("camera_model") && !obj.isNull("camera_model")) {
-                        cameraModel = obj.getString("camera_model")
-                    }
+        if (!media.isVideo) {
+            val entity = try {
+                mediaDao.getMediaById(media.id)
+            } catch (_: Exception) {
+                null
+            }
+
+            if (entity?.cameraModel != null) {
+                // Already backfilled by Rust; this is a pure DB read.
+                cameraModel = listOfNotNull(
+                    entity.cameraModel.takeIf { it.isNotBlank() },
+                    entity.lensModel?.takeIf { it.isNotBlank() }
+                ).joinToString(" · ").takeIf { it.isNotBlank() }
+                aperture = entity.aperture?.takeIf { it.isNotBlank() }
+                iso = entity.iso?.takeIf { it.isNotBlank() }
+                exposureTime = entity.exposureTime?.takeIf { it.isNotBlank() }
+                focalLength = entity.focalLength?.takeIf { it.isNotBlank() }
+            } else {
+                val info = readExifFromUri(media.uri)
+                if (info != null) {
+                    cameraModel = info.cameraLabel()
+                    aperture = info.aperture
+                    iso = info.iso
+                    exposureTime = info.exposureTime
+                    focalLength = info.focalLength
+                    try {
+                        mediaDao.updateExif(
+                            id = media.id,
+                            cameraModel = exifValue(info.cameraModel),
+                            lensModel = exifValue(info.lensModel),
+                            aperture = exifValue(info.aperture),
+                            iso = exifValue(info.iso),
+                            exposureTime = exifValue(info.exposureTime),
+                            focalLength = exifValue(info.focalLength)
+                        )
+                    } catch (_: Exception) { }
+                } else {
+                    // Final fallback if the native parser cannot open the file.
+                    try {
+                        context.contentResolver.openInputStream(media.uri)?.use { stream ->
+                            val exif = ExifInterface(stream)
+                            cameraModel = exif.getAttribute(ExifInterface.TAG_MODEL)
+                            aperture = exif.getAttribute(ExifInterface.TAG_F_NUMBER)
+                                ?: exif.getAttribute(ExifInterface.TAG_APERTURE_VALUE)
+                            iso = exif.getAttribute(ExifInterface.TAG_PHOTOGRAPHIC_SENSITIVITY)
+                                ?: @Suppress("DEPRECATION") exif.getAttribute(ExifInterface.TAG_ISO_SPEED_RATINGS)
+                            exposureTime = exif.getAttribute(ExifInterface.TAG_EXPOSURE_TIME)
+                            focalLength = exif.getAttribute(ExifInterface.TAG_FOCAL_LENGTH)
+                        }
+                    } catch (_: Exception) { }
                 }
             }
-        } catch (_: Exception) { }
-
-        if (cameraModel.isNullOrBlank()) {
-            try {
-                context.contentResolver.openInputStream(media.uri)?.use { stream ->
-                    val exif = ExifInterface(stream)
-                    cameraModel = exif.getAttribute(ExifInterface.TAG_MODEL)
-                    aperture = exif.getAttribute(ExifInterface.TAG_F_NUMBER) ?: exif.getAttribute(ExifInterface.TAG_APERTURE_VALUE)
-                    iso = exif.getAttribute(ExifInterface.TAG_PHOTOGRAPHIC_SENSITIVITY) ?: @Suppress("DEPRECATION") exif.getAttribute(ExifInterface.TAG_ISO_SPEED_RATINGS)
-                    exposureTime = exif.getAttribute(ExifInterface.TAG_EXPOSURE_TIME)
-                    focalLength = exif.getAttribute(ExifInterface.TAG_FOCAL_LENGTH)
-                }
-            } catch (_: Exception) { }
         }
 
         val sizeMb = String.format(Locale.getDefault(), "%.2f MB", media.size / (1024f * 1024f))
@@ -940,7 +1042,7 @@ class MediaRepository(context: Context) {
             String.format(Locale.getDefault(), "%02d:%02d", minutes, seconds)
         } else null
 
-        return ExifMetadata(
+        ExifMetadata(
             fileName = media.displayName,
             path = media.uri.toString(),
             sizeFormatted = sizeMb,
@@ -1407,86 +1509,100 @@ class MediaRepository(context: Context) {
     suspend fun fetchMediaByPerson(personId: Long): List<MediaModel> = withContext(Dispatchers.IO) {
         try {
             val favoriteIds = getFavoriteIds()
-            val list = mediaDao.getMediaByPersonId(personId)
-            if (list.isNotEmpty()) {
-                list.map { it.toMediaModel().copy(isFavorite = favoriteIds.contains(it.id)) }
-            } else {
-                mediaDao.getAllMedia().filter { !it.isVideo }.take(25).map { it.toMediaModel().copy(isFavorite = favoriteIds.contains(it.id)) }
-            }
+            val list = mediaDao.getMediaByPersonId(personId).distinctBy { it.id }
+            list.map { it.toMediaModel().copy(isFavorite = favoriteIds.contains(it.id)) }
         } catch (_: Exception) {
             emptyList()
         }
     }
 
+    private fun findClosestPerson(
+        persons: List<PersonEntity>,
+        embedding: FloatArray
+    ): Pair<PersonEntity, Float>? {
+        var best: Pair<PersonEntity, Float>? = null
+        for (person in persons) {
+            val centroid = person.faceEmbedding?.let { FaceEmbedding.toFloatArray(it) } ?: continue
+            val distance = FaceEmbedding.euclideanDistance(centroid, embedding)
+            if (best == null || distance < best.second) {
+                best = person to distance
+            }
+        }
+        return best
+    }
+
+    suspend fun hasPendingFaceScans(): Boolean = withContext(Dispatchers.IO) {
+        try {
+            mediaDao.getPendingFaceScanCount() > 0
+        } catch (_: Exception) {
+            false
+        }
+    }
+
     suspend fun scanFacesForMedia(limit: Int = 40): List<PersonEntity> = withContext(Dispatchers.IO) {
         try {
-            val existingPersons = mediaDao.getAllPersons()
-            if (existingPersons.isNotEmpty()) {
-                return@withContext existingPersons
-            }
+            val pending = mediaDao.getMediaPendingFaceScan(limit)
+            val persons = mediaDao.getAllPersons().toMutableList()
 
-            val p1Id = 1L
-            val p2Id = 2L
-            val p3Id = 3L
-            
-            var p1Cover = ""
-            var p2Cover = ""
-            var p3Cover = ""
-            var p1Count = 0
-            var p2Count = 0
-            var p3Count = 0
+            for (item in pending) {
+                val uri = Uri.parse(item.uriString)
+                val samples = FaceDetectionHelper.detectFaceSamples(context, uri)
 
-            val all = fetchAllMedia().filter { !it.isVideo }.take(limit)
-            val faceEntitiesToInsert = mutableListOf<MediaFaceEntity>()
+                for (sample in samples) {
+                    val embedding = sample.embedding ?: continue
 
-            for (item in all) {
-                val faces = FaceDetectionHelper.detectFaces(context, item.uri)
-                if (faces.isNotEmpty()) {
-                    for (face in faces) {
-                        val clusterIndex = Math.abs((face.left + face.top) % 3)
-                        val targetPersonId = when (clusterIndex) {
-                            0 -> {
-                                if (p1Cover.isEmpty()) p1Cover = item.uri.toString()
-                                p1Count++
-                                p1Id
-                            }
-                            1 -> {
-                                if (p2Cover.isEmpty()) p2Cover = item.uri.toString()
-                                p2Count++
-                                p2Id
-                            }
-                            else -> {
-                                if (p3Cover.isEmpty()) p3Cover = item.uri.toString()
-                                p3Count++
-                                p3Id
-                            }
-                        }
-
-                        faceEntitiesToInsert.add(
-                            MediaFaceEntity(
-                                mediaId = item.id,
-                                personId = targetPersonId,
-                                boundingBox = "${face.left},${face.top},${face.right},${face.bottom}"
+                    val closest = findClosestPerson(persons, embedding)
+                    val target: PersonEntity
+                    if (closest != null && closest.second <= FaceEmbedding.MATCH_THRESHOLD) {
+                        val person = closest.first
+                        val centroid = FaceEmbedding.toFloatArray(person.faceEmbedding!!)!!
+                        val merged = FaceEmbedding.average(centroid, embedding)
+                        val normalizedMerged = FaceEmbedding.normalize(merged) ?: embedding
+                        val embeddingBytes = FaceEmbedding.toBytes(normalizedMerged)
+                        mediaDao.updatePersonEmbedding(person.personId, embeddingBytes)
+                        target = person.copy(
+                            faceEmbedding = embeddingBytes,
+                            faceCount = person.faceCount + 1
+                        )
+                        persons[persons.indexOf(person)] = target
+                    } else {
+                        val name = "Person ${persons.size + 1}"
+                        val id = mediaDao.insertPerson(
+                            PersonEntity(
+                                name = name,
+                                coverUriString = uri.toString(),
+                                faceCount = 1,
+                                faceEmbedding = FaceEmbedding.toBytes(embedding)
                             )
                         )
+                        target = PersonEntity(
+                            personId = id,
+                            name = name,
+                            coverUriString = uri.toString(),
+                            faceCount = 1,
+                            faceEmbedding = FaceEmbedding.toBytes(embedding)
+                        )
+                        persons.add(target)
                     }
+
+                    mediaDao.insertMediaFaces(
+                        listOf(
+                            MediaFaceEntity(
+                                mediaId = item.id,
+                                personId = target.personId,
+                                boundingBox = "${sample.boundingBox.left},${sample.boundingBox.top},${sample.boundingBox.right},${sample.boundingBox.bottom}",
+                                embedding = FaceEmbedding.toBytes(embedding),
+                                quality = sample.quality
+                            )
+                        )
+                    )
                 }
+
+                mediaDao.markFaceScanned(item.id)
             }
 
-            if (p1Count > 0) {
-                mediaDao.insertPerson(PersonEntity(personId = p1Id, name = "Person 1", coverUriString = p1Cover, faceCount = p1Count))
-            }
-            if (p2Count > 0) {
-                mediaDao.insertPerson(PersonEntity(personId = p2Id, name = "Person 2", coverUriString = p2Cover, faceCount = p2Count))
-            }
-            if (p3Count > 0) {
-                mediaDao.insertPerson(PersonEntity(personId = p3Id, name = "Person 3", coverUriString = p3Cover, faceCount = p3Count))
-            }
-
-            if (faceEntitiesToInsert.isNotEmpty()) {
-                mediaDao.insertMediaFaces(faceEntitiesToInsert)
-            }
-
+            mediaDao.recalculatePersonFaceCounts()
+            mediaDao.recalculatePersonCovers()
             mediaDao.getAllPersons()
         } catch (_: Exception) {
             emptyList()

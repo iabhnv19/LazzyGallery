@@ -35,10 +35,11 @@ There is no account system, sign-in flow, advertising SDK, cloud upload requirem
 
 | Capability | Description |
 |------------|-------------|
-| Native Rust Core | Accelerates fallback thumbnail decoding, downscaling, EXIF extraction, and OCR preprocessing |
+| Native Rust Core | Accelerates fallback thumbnail decoding, full EXIF extraction, OCR preprocessing, and duplicate hashing |
 | Fast Startup | Bounded Room queries with MediaStore sync and face work deferred until after the grid is interactive |
 | Smooth Grid Scrolling | Direct MediaStore thumbnails, tuned Paging3 pages, SQL-side filtering, and stable grid state |
 | OCR Text Search | Search photos by text contained within them using ML Kit & Rust contrast enhancement |
+| People & Faces | ML Kit face detection with on-device MobileFaceNet embeddings and embedding-based clustering |
 | Customizable Navigation | Customize the bottom-right navigation action to open Favorites, Camera, or File Manager |
 | Expressive Theming | Dynamic Light & Dark themes with custom accent color blending across top headers |
 | Local Privacy & Trash | Local bin recovery, hidden folder vault, and zero internet permission |
@@ -50,9 +51,18 @@ There is no account system, sign-in flow, advertising SDK, cloud upload requirem
 
 - Low-overhead fallback thumbnail decoding via raw file descriptors (`ParcelFileDescriptor`)
 - Fast native downscaling when the system thumbnail cache has no usable entry
-- Native EXIF metadata extraction (`rexif`) with JSON serialization
+- Full EXIF metadata extraction (`rexif`) for camera, lens, aperture, ISO, exposure, and focal length
 - High-contrast grayscale OCR preprocessing with a 1600px cap before ML Kit
 - Parallel batch perceptual hashing for duplicate detection
+
+### People & Faces
+
+- ML Kit face detection in accurate mode, with EXIF rotation handling
+- On-device MobileFaceNet embeddings from the bundled `app/src/main/assets/mobilefacenet.tflite`
+- Embedding-based clustering (L2 threshold) instead of position-based grouping
+- Face embeddings and person centroids stored in Room
+- Pending face scans are processed in the background and marked complete per media item
+- Existing position-based groups are discarded on upgrade so the new embedding clustering can rebuild them
 
 ### Library & Recent Timeline
 
@@ -186,6 +196,7 @@ The scrolling path is intentionally kept cheap:
 - **Hidden media and folders are filtered in SQL**, so pages stay dense and no post-paging filter work runs on each page.
 - **Direct MediaStore thumbnails** are returned as bitmaps, avoiding a compress/decode roundtrip on first scroll.
 - **Native Rust decoding is a fallback** only when the system thumbnail cache misses.
+- **Full EXIF is parsed in Rust and cached in Room** during background sync, so the detail inspector avoids reopening originals.
 - **OCR preprocessing downscales in Rust** before grayscale/contrast and ML Kit, avoiding full-resolution work.
 - **Duplicate hashing batches images in Rust** with Rayon instead of decoding files one-by-one.
 - **Search and detail views use bounded, indexed Room queries** instead of materializing and filtering the whole library in memory.

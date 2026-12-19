@@ -37,7 +37,14 @@ data class MediaEntity(
     val isTrashed: Boolean = false,
     val isHidden: Boolean = false,
     val ocrText: String? = null,
-    val pHash: Long = 0L
+    val pHash: Long = 0L,
+    val cameraModel: String? = null,
+    val lensModel: String? = null,
+    val aperture: String? = null,
+    val iso: String? = null,
+    val exposureTime: String? = null,
+    val focalLength: String? = null,
+    val facesScanned: Boolean = false
 ) {
     fun toMediaModel(): MediaModel {
         return MediaModel(

@@ -272,8 +272,10 @@ class MediaViewModel(private val repository: MediaRepository) : ViewModel() {
     val isScanningFaces: StateFlow<Boolean> = _isScanningFaces
 
     fun scanFaces(force: Boolean = false) {
-        if (_isScanningFaces.value || (!force && persons.value.isNotEmpty())) return
+        if (_isScanningFaces.value) return
         viewModelScope.launch(Dispatchers.IO) {
+            if (!force && !repository.hasPendingFaceScans()) return@launch
+
             // Let initial UI/frame rendering settle before expensive ML work.
             kotlinx.coroutines.delay(2_000)
             _isScanningFaces.value = true
@@ -542,9 +544,7 @@ class MediaViewModel(private val repository: MediaRepository) : ViewModel() {
         return isFav
     }
 
-    suspend fun getExifInfo(media: MediaModel): ExifMetadata = withContext(Dispatchers.IO) {
-        repository.getExifInfo(media)
-    }
+    suspend fun getExifInfo(media: MediaModel): ExifMetadata = repository.getExifInfo(media)
 
     fun renameMedia(media: MediaModel, newName: String) {
         viewModelScope.launch(Dispatchers.IO) {

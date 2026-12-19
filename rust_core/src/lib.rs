@@ -250,7 +250,12 @@ pub extern "system" fn Java_com_lazzy_gallery_data_RustBridge_preprocessOcrNativ
 struct ExifInfo {
     camera_make: Option<String>,
     camera_model: Option<String>,
+    lens_model: Option<String>,
     datetime: Option<String>,
+    aperture: Option<String>,
+    iso: Option<String>,
+    exposure_time: Option<String>,
+    focal_length: Option<String>,
     width: Option<u32>,
     height: Option<u32>,
 }
@@ -274,13 +279,46 @@ pub extern "system" fn Java_com_lazzy_gallery_data_RustBridge_extractExifNative(
 
     let mut make = None;
     let mut model = None;
+    let mut lens_model = None;
     let mut datetime = None;
+    let mut aperture = None;
+    let mut iso = None;
+    let mut exposure_time = None;
+    let mut focal_length = None;
 
     for entry in exif_data.entries {
-        match entry.tag {
-            rexif::Tag::Make => make = Some(entry.value_more_readable),
-            rexif::Tag::Model => model = Some(entry.value_more_readable),
-            rexif::Tag::DateTime | rexif::Tag::DateTimeOriginal => datetime = Some(entry.value_more_readable),
+        // Match by Debug name to stay compatible across rexif versions while
+        // still covering the tags the detail inspector actually displays.
+        let tag = format!("{:?}", entry.tag);
+        let value = entry.value_more_readable;
+        if value.is_empty() {
+            continue;
+        }
+        match tag.as_str() {
+            "Make" => make = Some(value),
+            "Model" => model = Some(value),
+            "LensModel" | "Lens" | "LensInfo" => {
+                if lens_model.is_none() {
+                    lens_model = Some(value)
+                }
+            }
+            "DateTime" | "DateTimeOriginal" | "CreateDate" => {
+                if datetime.is_none() {
+                    datetime = Some(value)
+                }
+            }
+            "FNumber" | "ApertureValue" => {
+                if aperture.is_none() {
+                    aperture = Some(value)
+                }
+            }
+            "IsoSpeedRatings" | "PhotographicSensitivity" | "ISO" => {
+                if iso.is_none() {
+                    iso = Some(value)
+                }
+            }
+            "ExposureTime" => exposure_time = Some(value),
+            "FocalLength" => focal_length = Some(value),
             _ => {}
         }
     }
@@ -299,7 +337,12 @@ pub extern "system" fn Java_com_lazzy_gallery_data_RustBridge_extractExifNative(
     let info = ExifInfo {
         camera_make: make,
         camera_model: model,
+        lens_model,
         datetime,
+        aperture,
+        iso,
+        exposure_time,
+        focal_length,
         width: w,
         height: h,
     };
