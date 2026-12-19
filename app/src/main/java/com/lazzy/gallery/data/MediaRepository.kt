@@ -1249,32 +1249,68 @@ class MediaRepository(context: Context) {
         if (total < 2) return@withContext emptyList()
 
         val hashedItems = mutableListOf<Pair<MediaModel, Long>>()
-        var scanned = 0
-        for (item in allMedia) {
-            var hash = item.pHash
-            if (hash == 0L) {
-                try {
-                    context.contentResolver.openFileDescriptor(Uri.parse(item.uriString), "r")?.use { pfd ->
-                        hash = RustBridge.nativeComputePHash(pfd.fd)
+        val hashes = LongArray(total)
+
+        // Hash uncached images in parallel batches in Rust instead of one-by-one.
+        // Cached hashes come straight from Room and never touch the file system.
+        val batchSize = 32
+        var start = 0
+        while (start < total) {
+            val end = (start + batchSize).coerceAtMost(total)
+            val batchIndices = mutableListOf<Int>()
+            val fds = mutableListOf<Int>()
+            val openedPfds = mutableListOf<android.os.ParcelFileDescriptor>()
+
+            try {
+                for (i in start until end) {
+                    val item = allMedia[i]
+                    val cached = item.pHash
+                    if (cached != 0L) {
+                        hashes[i] = cached
+                        continue
                     }
-                } catch (_: Throwable) { }
 
-                if (hash == 0L) {
-                    hash = computeKotlinPHash(Uri.parse(item.uriString))
+                    val pfd = try {
+                        context.contentResolver.openFileDescriptor(Uri.parse(item.uriString), "r")
+                    } catch (_: Throwable) { null }
+
+                    if (pfd != null) {
+                        batchIndices.add(i)
+                        fds.add(pfd.fd)
+                        openedPfds.add(pfd)
+                    } else {
+                        hashes[i] = 0L
+                    }
                 }
 
-                if (hash != 0L) {
-                    try { mediaDao.updatePHash(item.id, hash) } catch (_: Exception) { }
+                if (fds.isNotEmpty()) {
+                    val nativeHashes = RustBridge.nativeComputePHashesBatch(fds.toIntArray())
+                    for (k in batchIndices.indices) {
+                        val i = batchIndices[k]
+                        val item = allMedia[i]
+                        var hash = nativeHashes?.getOrNull(k) ?: 0L
+                        if (hash == 0L) {
+                            hash = computeKotlinPHash(Uri.parse(item.uriString))
+                        }
+                        hashes[i] = hash
+                        if (hash != 0L) {
+                            try { mediaDao.updatePHash(item.id, hash) } catch (_: Exception) { }
+                        }
+                    }
+                }
+            } finally {
+                openedPfds.forEach { pfd ->
+                    try { pfd.close() } catch (_: Throwable) { }
                 }
             }
 
-            if (hash != 0L) {
-                hashedItems.add(item.toMediaModel() to hash)
-            } else {
-                hashedItems.add(item.toMediaModel() to item.size)
+            for (i in start until end) {
+                val item = allMedia[i]
+                val hash = hashes[i]
+                hashedItems.add(item.toMediaModel() to if (hash != 0L) hash else item.size)
             }
-            scanned++
-            onProgress(scanned, total)
+            start = end
+            onProgress(start, total)
         }
 
         if (hashedItems.size < 2) return@withContext emptyList()

@@ -51,7 +51,8 @@ There is no account system, sign-in flow, advertising SDK, cloud upload requirem
 - Low-overhead fallback thumbnail decoding via raw file descriptors (`ParcelFileDescriptor`)
 - Fast native downscaling when the system thumbnail cache has no usable entry
 - Native EXIF metadata extraction (`rexif`) with JSON serialization
-- High-contrast grayscale image preprocessing for ML Kit OCR text recognition
+- High-contrast grayscale OCR preprocessing with a 1600px cap before ML Kit
+- Parallel batch perceptual hashing for duplicate detection
 
 ### Library & Recent Timeline
 
@@ -185,6 +186,8 @@ The scrolling path is intentionally kept cheap:
 - **Hidden media and folders are filtered in SQL**, so pages stay dense and no post-paging filter work runs on each page.
 - **Direct MediaStore thumbnails** are returned as bitmaps, avoiding a compress/decode roundtrip on first scroll.
 - **Native Rust decoding is a fallback** only when the system thumbnail cache misses.
+- **OCR preprocessing downscales in Rust** before grayscale/contrast and ML Kit, avoiding full-resolution work.
+- **Duplicate hashing batches images in Rust** with Rayon instead of decoding files one-by-one.
 - **Search and detail views use bounded, indexed Room queries** instead of materializing and filtering the whole library in memory.
 - **MediaStore sync and face scanning are deferred/throttled** so they do not compete with initial rendering.
 - **Grid cells use stable keys and stable click lambdas**; drag-selection updates only when the selected range changes.

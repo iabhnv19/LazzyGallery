@@ -63,7 +63,9 @@ fn decode_scaled_image(buffer: &[u8], target_w: u16, target_h: u16) -> Option<im
 }
 
 fn compute_dhash_from_fd(fd: i32) -> i64 {
-    let buffer = match read_fd_bytes(fd, None) {
+    // A perceptual hash only needs the compressed image header. Bounding the
+    // read avoids pulling huge trailing data into memory on duplicate scans.
+    let buffer = match read_fd_bytes(fd, Some(64 * 1024 * 1024)) {
         Some(b) => b,
         None => return 0,
     };
@@ -213,7 +215,23 @@ pub extern "system" fn Java_com_lazzy_gallery_data_RustBridge_preprocessOcrNativ
         Err(_) => return std::ptr::null_mut(),
     };
 
-    let luma = img.to_luma8();
+    // ML Kit does not need a full-resolution bitmap. Downscale first so the
+    // grayscale conversion, contrast pass, JPEG encoding, and text recognition
+    // all work on far fewer pixels. This is a big win for high-MP photos.
+    const MAX_OCR_DIMENSION: u32 = 1600;
+    let (orig_w, orig_h) = img.dimensions();
+    let scale = (MAX_OCR_DIMENSION as f32 / orig_w as f32)
+        .min(MAX_OCR_DIMENSION as f32 / orig_h as f32)
+        .min(1.0);
+    let prepared = if scale < 1.0 {
+        let w = ((orig_w as f32 * scale) as u32).max(1);
+        let h = ((orig_h as f32 * scale) as u32).max(1);
+        img.resize_exact(w, h, image::imageops::FilterType::Triangle)
+    } else {
+        img
+    };
+
+    let luma = prepared.to_luma8();
     let enhanced = contrast(&luma, 30);
 
     let mut jpg_bytes = Vec::new();
