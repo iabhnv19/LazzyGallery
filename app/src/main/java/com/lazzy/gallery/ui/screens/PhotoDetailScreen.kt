@@ -167,6 +167,11 @@ fun PhotoDetailScreen(
     }
 
     val pagerState = rememberPagerState(initialPage = initialIndex) { mediaItems.size }
+    LaunchedEffect(mediaItems.size) {
+        if (pagerState.currentPage >= mediaItems.size && mediaItems.isNotEmpty()) {
+            pagerState.scrollToPage(mediaItems.size - 1)
+        }
+    }
     val currentMedia = mediaItems.getOrNull(pagerState.currentPage) ?: return
 
     var showControls by remember { mutableStateOf(true) }

@@ -423,8 +423,6 @@ fun AlbumsScreen(
                                 val pendingIntent = viewModel.deleteAlbum(it.name)
                                 if (pendingIntent != null) {
                                     onIntentSenderRequest(pendingIntent)
-                                } else {
-                                    Toast.makeText(context, "Could not delete album", Toast.LENGTH_SHORT).show()
                                 }
                             }
                         }

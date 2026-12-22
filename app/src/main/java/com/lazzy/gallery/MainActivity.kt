@@ -110,8 +110,11 @@ private fun checkStoragePermissions(context: Context): Boolean {
     } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
         ContextCompat.checkSelfPermission(context, Manifest.permission.READ_MEDIA_IMAGES) == PackageManager.PERMISSION_GRANTED ||
                 ContextCompat.checkSelfPermission(context, Manifest.permission.READ_MEDIA_VIDEO) == PackageManager.PERMISSION_GRANTED
-    } else {
+    } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
         ContextCompat.checkSelfPermission(context, Manifest.permission.READ_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
+    } else {
+        ContextCompat.checkSelfPermission(context, Manifest.permission.READ_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED &&
+                ContextCompat.checkSelfPermission(context, Manifest.permission.WRITE_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
     }
 }
 
@@ -136,6 +139,12 @@ fun MainScreen(
     )
 
     remember(viewModel) { onViewModelReady(viewModel) }
+
+    LaunchedEffect(viewModel) {
+        viewModel.errorEvent.collect { message ->
+            android.widget.Toast.makeText(context, message, android.widget.Toast.LENGTH_SHORT).show()
+        }
+    }
 
     val isDarkMode by viewModel.isDarkMode.collectAsState()
     val useDynamicColor by viewModel.useDynamicColor.collectAsState()
@@ -162,16 +171,15 @@ fun MainScreen(
         var hasPermission by remember { mutableStateOf(checkStoragePermissions(context)) }
     val permissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
-    ) { permissions ->
-        hasPermission = permissions.values.any { it } || checkStoragePermissions(context)
+    ) {
+        hasPermission = checkStoragePermissions(context)
     }
 
     val intentSenderLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.StartIntentSenderForResult()
     ) { result ->
         if (result.resultCode == Activity.RESULT_OK) {
-            viewModel.loadMedia()
-            viewModel.loadTrashedMedia()
+            viewModel.refreshAfterMediaChange()
         }
     }
 
@@ -190,8 +198,14 @@ fun MainScreen(
                     Manifest.permission.READ_MEDIA_VIDEO
                 )
             }
-            else -> {
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q -> {
                 arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE)
+            }
+            else -> {
+                arrayOf(
+                    Manifest.permission.READ_EXTERNAL_STORAGE,
+                    Manifest.permission.WRITE_EXTERNAL_STORAGE
+                )
             }
         }
         permissionLauncher.launch(permissions)

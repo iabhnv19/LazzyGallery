@@ -98,6 +98,10 @@ class MediaRepository(context: Context) {
     private val prefs = context.getSharedPreferences("gallery_prefs", Context.MODE_PRIVATE)
     private val database = GalleryDatabase.getInstance(context)
     private val mediaDao = database.mediaDao()
+    private var pendingDeleteUris: List<Uri> = emptyList()
+
+    private fun projectionWithTrash(base: Array<String>): Array<String> =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) base + MediaStore.MediaColumns.IS_TRASHED else base
 
     fun getLibraryColumns(): Int {
         return prefs.getInt("library_columns", 3)
@@ -312,6 +316,31 @@ class MediaRepository(context: Context) {
         }
     }
 
+    /** Clears local trash bookkeeping for items that are being permanently deleted. */
+    private fun clearLocalTrashed(uris: List<Uri>) {
+        val ids = uris.mapNotNull { it.lastPathSegment?.toLongOrNull() }.toSet()
+        if (ids.isEmpty()) return
+        val current = getTrashedIds() - ids
+        prefs.edit().putStringSet("local_trashed_ids", current.map { it.toString() }.toSet()).apply()
+    }
+
+    /** Retries deletes that needed a one-time RecoverableSecurityException permission grant. */
+    fun retryPendingOperations(): Boolean {
+        val uris = pendingDeleteUris
+        if (uris.isEmpty()) return false
+        pendingDeleteUris = emptyList()
+        var deletedAny = false
+        for (uri in uris) {
+            try {
+                deletedAny = context.contentResolver.delete(uri, null, null) > 0 || deletedAny
+            } catch (_: SecurityException) {
+                pendingDeleteUris = pendingDeleteUris + uri
+            }
+        }
+        clearLocalTrashed(uris)
+        return deletedAny
+    }
+
     @OptIn(FlowPreview::class)
     fun observeMediaStoreChanges(): Flow<Unit> = callbackFlow {
         val observer = object : ContentObserver(Handler(Looper.getMainLooper())) {
@@ -340,10 +369,13 @@ class MediaRepository(context: Context) {
         }
     }.debounce(500L)
 
+    private data class MediaStoreSyncEntry(val dateModified: Long, val isTrashed: Boolean)
+
     /** Syncs MediaStore changes into Room without clearing the existing table. */
-    private suspend fun queryMediaStoreIdAndModified(): Map<Long, Long> = withContext(Dispatchers.IO) {
-        val map = mutableMapOf<Long, Long>()
-        val projection = arrayOf(MediaStore.MediaColumns._ID, MediaStore.MediaColumns.DATE_MODIFIED)
+    private suspend fun queryMediaStoreIdAndModified(): Map<Long, MediaStoreSyncEntry> = withContext(Dispatchers.IO) {
+        val map = mutableMapOf<Long, MediaStoreSyncEntry>()
+        val baseProjection = arrayOf(MediaStore.MediaColumns._ID, MediaStore.MediaColumns.DATE_MODIFIED)
+        val projection = projectionWithTrash(baseProjection)
         val uris = listOf(
             MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
             MediaStore.Video.Media.EXTERNAL_CONTENT_URI
@@ -363,9 +395,12 @@ class MediaRepository(context: Context) {
                 cursor?.use { c ->
                     val idCol = c.getColumnIndex(MediaStore.MediaColumns._ID)
                     val modCol = c.getColumnIndex(MediaStore.MediaColumns.DATE_MODIFIED)
+                    val trashCol = c.getColumnIndex(MediaStore.MediaColumns.IS_TRASHED)
                     if (idCol != -1 && modCol != -1) {
                         while (c.moveToNext()) {
-                            map[c.getLong(idCol)] = c.getLong(modCol)
+                            val isTrashed = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
+                                trashCol != -1 && c.getInt(trashCol) == 1
+                            map[c.getLong(idCol)] = MediaStoreSyncEntry(c.getLong(modCol), isTrashed)
                         }
                     }
                 }
@@ -383,8 +418,18 @@ class MediaRepository(context: Context) {
             val idListStr = idChunk.joinToString(",")
             val selection = "${MediaStore.MediaColumns._ID} IN ($idListStr)"
             val list = mutableListOf<MediaModel>()
-            queryMediaStoreInternal(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, imageProjection, false, false, favoriteIds, list, selection)
-            queryMediaStoreInternal(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, videoProjection, false, true, favoriteIds, list, selection)
+            queryMediaStoreInternal(
+                MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+                projectionWithTrash(imageProjection),
+                false, false, favoriteIds, list, selection,
+                matchTrashedOverride = MediaStore.MATCH_INCLUDE
+            )
+            queryMediaStoreInternal(
+                MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
+                projectionWithTrash(videoProjection),
+                false, true, favoriteIds, list, selection,
+                matchTrashedOverride = MediaStore.MATCH_INCLUDE
+            )
             list.forEach { media ->
                 val trashed = media.isTrashed || localTrashedIds.contains(media.id)
                 result.add(
@@ -429,7 +474,9 @@ class MediaRepository(context: Context) {
 
     private suspend fun syncMediaStoreWithRoomInternal() {
         val existingRoomMap = try {
-            mediaDao.getExistingIdAndModified().associate { it.id to it.dateModified }
+            mediaDao.getExistingSyncState().associate {
+                it.id to MediaStoreSyncEntry(it.dateModified, it.isTrashed)
+            }
         } catch (_: Exception) {
             emptyMap()
         }
@@ -481,10 +528,10 @@ class MediaRepository(context: Context) {
             }
         }
 
-        // Add new items and refresh changed items.
-        val modifiedIds = mediaStoreMap.filter { (id, dateMod) ->
-            val existingMod = existingRoomMap[id]
-            existingMod != null && existingMod != dateMod
+        // Add new items and refresh changed items (including trash/restore state changes).
+        val modifiedIds = mediaStoreMap.filter { (id, entry) ->
+            val existing = existingRoomMap[id]
+            existing != null && existing != entry
         }.keys
 
         val newIds = mediaStoreMap.keys - existingRoomMap.keys
@@ -680,31 +727,8 @@ class MediaRepository(context: Context) {
         val localTrashedIds = getTrashedIds()
         val hiddenIds = getHiddenIds()
 
-        val imageProjection = arrayOf(
-            MediaStore.Images.Media._ID,
-            MediaStore.Images.Media.DISPLAY_NAME,
-            MediaStore.Images.Media.DATE_ADDED,
-            MediaStore.Images.Media.DATE_MODIFIED,
-            MediaStore.Images.Media.BUCKET_DISPLAY_NAME,
-            MediaStore.Images.Media.SIZE,
-            MediaStore.Images.Media.WIDTH,
-            MediaStore.Images.Media.HEIGHT,
-            MediaStore.Images.Media.MIME_TYPE,
-            MediaStore.Images.Media.ORIENTATION
-        )
-
-        val videoProjection = arrayOf(
-            MediaStore.Video.Media._ID,
-            MediaStore.Video.Media.DISPLAY_NAME,
-            MediaStore.Video.Media.DATE_ADDED,
-            MediaStore.Video.Media.DATE_MODIFIED,
-            MediaStore.Video.Media.BUCKET_DISPLAY_NAME,
-            MediaStore.Video.Media.SIZE,
-            MediaStore.Video.Media.WIDTH,
-            MediaStore.Video.Media.HEIGHT,
-            MediaStore.Video.Media.MIME_TYPE,
-            MediaStore.Video.Media.DURATION
-        )
+        val imageProjection = projectionWithTrash(MediaRepository.imageProjection)
+        val videoProjection = projectionWithTrash(MediaRepository.videoProjection)
 
         queryMediaStoreInternal(
             MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
@@ -761,10 +785,17 @@ class MediaRepository(context: Context) {
         isVideo: Boolean,
         favoriteIds: Set<Long>,
         mediaList: MutableList<MediaModel>,
-        selectionOverride: String? = null
+        selectionOverride: String? = null,
+        matchTrashedOverride: Int? = null
     ) {
         try {
-            val cursor = if (selectionOverride != null) {
+            val cursor = if (selectionOverride != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                val queryArgs = Bundle().apply {
+                    putInt(MediaStore.QUERY_ARG_MATCH_TRASHED, matchTrashedOverride ?: MediaStore.MATCH_INCLUDE)
+                    putString(ContentResolver.QUERY_ARG_SQL_SELECTION, selectionOverride)
+                }
+                context.contentResolver.query(uri, projection, queryArgs, null)
+            } else if (selectionOverride != null) {
                 context.contentResolver.query(uri, projection, selectionOverride, null, null)
             } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 val queryArgs = Bundle().apply {
@@ -807,6 +838,9 @@ class MediaRepository(context: Context) {
                     val mime = c.getSafeString(MediaStore.MediaColumns.MIME_TYPE, if (isVideo) "video/*" else "image/*")
                     val extraVal = if (isVideo) c.getSafeInt(MediaStore.Video.Media.DURATION) else c.getSafeInt(MediaStore.Images.Media.ORIENTATION)
                     val contentUri = ContentUris.withAppendedId(uri, id)
+                    val isTrashed = if (includeTrashed) true else
+                        (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
+                            c.getSafeInt(MediaStore.MediaColumns.IS_TRASHED) == 1)
 
                     mediaList.add(
                         MediaModel(
@@ -824,7 +858,7 @@ class MediaRepository(context: Context) {
                             mimeType = mime,
                             orientation = if (isVideo) 0 else extraVal,
                             isFavorite = favoriteIds.contains(id),
-                            isTrashed = includeTrashed
+                            isTrashed = isTrashed
                         )
                     )
                 }
@@ -1325,24 +1359,91 @@ class MediaRepository(context: Context) {
             addOnFailureListener { exception -> continuation.resumeWith(Result.failure(exception)) }
         }
 
-    fun createTrashIntent(uris: List<Uri>, trash: Boolean): PendingIntent? {
-        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            try {
-                MediaStore.createTrashRequest(context.contentResolver, uris, trash)
-            } catch (_: Exception) { null }
-        } else {
-            null
+    private fun validMediaUris(uris: List<Uri>): List<Uri> =
+        uris.distinct().filter {
+            it.authority == MediaStore.AUTHORITY && it.lastPathSegment?.toLongOrNull() != null
         }
+
+    /**
+     * Moves media into or out of trash. Returns a PendingIntent that must be launched to
+     * get user consent, or null when the operation has already completed.
+     */
+    fun createTrashIntent(uris: List<Uri>, trash: Boolean): PendingIntent? {
+        val validUris = validMediaUris(uris)
+        val action = if (trash) "trash" else "restore"
+        if (validUris.isEmpty()) throw IllegalStateException("No valid media items to $action")
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && MediaStore.canManageMedia(context)) {
+            val values = ContentValues().apply {
+                put(MediaStore.MediaColumns.IS_TRASHED, if (trash) 1 else 0)
+            }
+            for (uri in validUris) {
+                val updated = try {
+                    context.contentResolver.update(uri, values, null, null)
+                } catch (e: SecurityException) {
+                    throw IllegalStateException("Could not $action media", e)
+                }
+                if (updated <= 0) throw IllegalStateException("Could not $action media")
+            }
+            return null
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            return try {
+                MediaStore.createTrashRequest(context.contentResolver, validUris, trash)
+            } catch (e: Exception) {
+                throw IllegalStateException("Could not $action media", e)
+            }
+        }
+        // Android 9 and below have no system trash; track trashed state locally in Room.
+        setLocalTrashed(validUris.mapNotNull { it.lastPathSegment?.toLongOrNull() }, trash)
+        return null
     }
 
+    /** Permanently deletes media. Returns a PendingIntent for consent, or null if done. */
     fun createDeleteIntent(uris: List<Uri>): PendingIntent? {
-        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            try {
-                MediaStore.createDeleteRequest(context.contentResolver, uris)
-            } catch (_: Exception) { null }
-        } else {
-            null
+        val validUris = validMediaUris(uris)
+        if (validUris.isEmpty()) throw IllegalStateException("No valid media items to delete")
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && MediaStore.canManageMedia(context)) {
+            deleteDirectly(validUris, allowRecoverable = false)
+            clearLocalTrashed(validUris)
+            return null
         }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val intent = try {
+                MediaStore.createDeleteRequest(context.contentResolver, validUris)
+            } catch (e: Exception) {
+                throw IllegalStateException("Could not delete media", e)
+            }
+            clearLocalTrashed(validUris)
+            return intent
+        }
+        // Android 10 and below: direct delete, with a one-time consent prompt on API 29.
+        val prompt = deleteDirectly(validUris, allowRecoverable = true)
+        clearLocalTrashed(validUris)
+        return prompt
+    }
+
+    /** Returns a RecoverableSecurityException prompt if consent is needed, otherwise null. */
+    private fun deleteDirectly(uris: List<Uri>, allowRecoverable: Boolean): PendingIntent? {
+        var prompt: PendingIntent? = null
+        pendingDeleteUris = emptyList()
+        for (uri in uris) {
+            try {
+                context.contentResolver.delete(uri, null, null)
+            } catch (se: SecurityException) {
+                val recoverable = if (allowRecoverable && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    se as? android.app.RecoverableSecurityException
+                } else null
+                if (recoverable != null) {
+                    prompt = recoverable.userAction.actionIntent
+                    pendingDeleteUris = pendingDeleteUris + uri
+                } else {
+                    throw IllegalStateException("Storage write permission is required to delete media", se)
+                }
+            }
+        }
+        return prompt
     }
 
     suspend fun findDuplicateMedia(onProgress: (scanned: Int, total: Int) -> Unit): List<List<MediaModel>> = withContext(Dispatchers.IO) {

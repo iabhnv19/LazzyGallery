@@ -300,7 +300,16 @@ class MediaViewModel(private val repository: MediaRepository) : ViewModel() {
     private val _searchResults = MutableStateFlow<List<MediaModel>>(emptyList())
     val searchResults: StateFlow<List<MediaModel>> = _searchResults
 
+    private val _errorEvent = kotlinx.coroutines.flow.MutableSharedFlow<String>(extraBufferCapacity = 1)
+    val errorEvent: kotlinx.coroutines.flow.SharedFlow<String> = _errorEvent
+
+    private var lastDetailSource = ""
+    private var lastDetailAlbumName = ""
+    private var lastAlbumName = ""
+
     fun loadDetailMedia(source: String = "", albumName: String = "") {
+        lastDetailSource = source
+        lastDetailAlbumName = albumName
         viewModelScope.launch(Dispatchers.IO) {
             val decodedAlbum = if (albumName.isNotBlank()) {
                 try { java.net.URLDecoder.decode(albumName, "UTF-8") } catch (_: Exception) { albumName }
@@ -420,6 +429,31 @@ class MediaViewModel(private val repository: MediaRepository) : ViewModel() {
         }
     }
 
+    /** Immediately syncs Room and all screen state after a trash/restore/delete completes. */
+    fun refreshAfterMediaChange() {
+        viewModelScope.launch(Dispatchers.IO) {
+            repository.retryPendingOperations()
+            repository.syncMediaStoreWithRoom(force = true)
+            loadTrashedMedia()
+            loadFavoriteMedia()
+            if (lastAlbumName.isNotBlank()) loadAlbumMedia(lastAlbumName)
+            loadDetailMedia(lastDetailSource, lastDetailAlbumName)
+            _isInitialLoadComplete.value = true
+        }
+    }
+
+    private fun runMediaAction(action: () -> PendingIntent?): PendingIntent? {
+        val intent = try {
+            action()
+        } catch (e: Exception) {
+            _errorEvent.tryEmit(e.message ?: "Could not update media")
+            return null
+        }
+        // No consent prompt means the change already happened; refresh immediately.
+        if (intent == null) refreshAfterMediaChange()
+        return intent
+    }
+
     fun togglePinAlbum(albumName: String) {
         repository.togglePinAlbum(albumName)
     }
@@ -437,10 +471,11 @@ class MediaViewModel(private val repository: MediaRepository) : ViewModel() {
         val items = repository.fetchMediaByAlbum(albumName)
         val uris = items.map { it.uri }
         if (uris.isEmpty()) return null
-        return repository.createTrashIntent(uris, true) ?: repository.createDeleteIntent(uris)
+        return runMediaAction { repository.createTrashIntent(uris, true) }
     }
 
     fun loadAlbumMedia(albumName: String) {
+        lastAlbumName = albumName
         viewModelScope.launch(Dispatchers.IO) {
             val loaded = repository.fetchMediaByAlbum(albumName)
             _albumMediaItems.value = loaded
@@ -497,15 +532,15 @@ class MediaViewModel(private val repository: MediaRepository) : ViewModel() {
     }
 
     fun trashMedia(uris: List<Uri>): PendingIntent? {
-        return repository.createTrashIntent(uris, true)
+        return runMediaAction { repository.createTrashIntent(uris, true) }
     }
 
     fun restoreMedia(uris: List<Uri>): PendingIntent? {
-        return repository.createTrashIntent(uris, false)
+        return runMediaAction { repository.createTrashIntent(uris, false) }
     }
 
     fun deleteMediaPermanently(uris: List<Uri>): PendingIntent? {
-        return repository.createDeleteIntent(uris)
+        return runMediaAction { repository.createDeleteIntent(uris) }
     }
 
     suspend fun trashSelectedMedia(): PendingIntent? {

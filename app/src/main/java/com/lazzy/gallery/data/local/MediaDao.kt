@@ -11,6 +11,8 @@ import kotlinx.coroutines.flow.Flow
 
 data class MediaIdModified(val id: Long, val dateModified: Long)
 
+data class MediaSyncState(val id: Long, val dateModified: Long, val isTrashed: Boolean)
+
 data class MediaExifCandidate(val id: Long, val uriString: String)
 
 data class AlbumSummaryRow(
@@ -73,6 +75,9 @@ interface MediaDao {
 
     @Query("SELECT id, dateModified FROM media_index")
     suspend fun getExistingIdAndModified(): List<MediaIdModified>
+
+    @Query("SELECT id, dateModified, isTrashed FROM media_index")
+    suspend fun getExistingSyncState(): List<MediaSyncState>
 
     @Query("SELECT COUNT(*) FROM media_index WHERE isTrashed = 0")
     suspend fun getCount(): Int
