@@ -9,18 +9,24 @@ object SmartCategoryHelper {
 
     /** Categorizes a media item into a simple smart category using metadata/text heuristics. */
     fun categorizeMedia(media: MediaModel): String {
-        val text = (media.ocrText ?: "") + " " + media.displayName + " " + media.albumName
+        val text = ((media.ocrText ?: "") + " " + media.displayName + " " + media.albumName).lowercase()
         val album = media.albumName.lowercase()
         val name = media.displayName.lowercase()
 
-        return when {
-            album.contains("screenshot") || name.contains("screenshot") -> "Screenshots"
-            DOCS_REGEX.containsMatchIn(text) && !album.contains("camera") -> "Documents & Receipts"
-            PETS_REGEX.containsMatchIn(text) -> "Pets"
-            FOOD_REGEX.containsMatchIn(text) -> "Food"
-            NATURE_REGEX.containsMatchIn(text) -> "Nature"
-            media.width > 0 && media.height > 0 && media.height > (media.width * 1.3f) -> "Selfies"
-            else -> "Other"
+        if (album.contains("screenshot") || name.contains("screenshot") || text.contains("screenshot")) {
+            return "Screenshots"
         }
+
+        val isDocuments = DOCS_REGEX.containsMatchIn(text) && !album.contains("camera")
+        if (isDocuments) return "Documents & Receipts"
+
+        if (PETS_REGEX.containsMatchIn(text)) return "Pets"
+        if (FOOD_REGEX.containsMatchIn(text)) return "Food"
+        if (NATURE_REGEX.containsMatchIn(text)) return "Nature"
+
+        val isPortrait = !media.isVideo && media.width > 0 && media.height > 0 && media.height > (media.width * 1.3f)
+        if (isPortrait) return "Selfies"
+
+        return "Other"
     }
 }

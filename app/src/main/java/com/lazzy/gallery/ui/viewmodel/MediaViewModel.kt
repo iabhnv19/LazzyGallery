@@ -304,32 +304,11 @@ class MediaViewModel(private val repository: MediaRepository) : ViewModel() {
                 else -> FilterType.ALL
             }
             val base = repository.searchMedia(q, baseFilter, limit = if (q.isBlank() && category == "All") 120 else 400)
-            val filtered = if (category in listOf("All", "Videos", "Favorites", "Screenshots")) {
-                base
-            } else {
-                base.filter { item ->
-                    when (category) {
-                        "Documents & Receipts", "Documents" -> {
-                            val text = ((item.ocrText ?: "") + " " + item.displayName + " " + item.albumName).lowercase()
-                            text.contains("receipt") || text.contains("invoice") || text.contains("total") ||
-                                text.contains("document") || text.contains("id") || text.contains("card") || text.contains("bill")
-                        }
-                        "Pets" -> {
-                            val text = ((item.ocrText ?: "") + " " + item.displayName + " " + item.albumName).lowercase()
-                            text.contains("dog") || text.contains("cat") || text.contains("pet") || text.contains("animal") || text.contains("puppy") || text.contains("kitten")
-                        }
-                        "Food" -> {
-                            val text = ((item.ocrText ?: "") + " " + item.displayName + " " + item.albumName).lowercase()
-                            text.contains("food") || text.contains("restaurant") || text.contains("menu") || text.contains("cafe") || text.contains("dish") || text.contains("meal")
-                        }
-                        "Nature" -> {
-                            val text = ((item.ocrText ?: "") + " " + item.displayName + " " + item.albumName).lowercase()
-                            text.contains("nature") || text.contains("sunset") || text.contains("mountain") || text.contains("beach") || text.contains("forest") || text.contains("sky")
-                        }
-                        "Selfies" -> item.width > 0 && item.height > 0 && item.height > item.width * 1.3
-                        "Has Text" -> !item.ocrText.isNullOrBlank()
-                        else -> com.lazzy.gallery.data.SmartCategoryHelper.categorizeMedia(item) == category
-                    }
+            val filtered = base.filter { item ->
+                when (category) {
+                    "All", "Videos", "Favorites", "Screenshots" -> true
+                    "Has Text" -> !item.ocrText.isNullOrBlank()
+                    else -> com.lazzy.gallery.data.SmartCategoryHelper.categorizeMedia(item) == category
                 }
             }
             _searchResults.value = filtered
