@@ -24,6 +24,8 @@ android {
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+            // Sign release builds with the debug key so the APK is installable for testing.
+            signingConfig = signingConfigs.getByName("debug")
         }
     }
     compileOptions {
