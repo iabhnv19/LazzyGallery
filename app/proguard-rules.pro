@@ -13,9 +13,6 @@
 -keep class com.lazzy.gallery.data.AlbumInfo { *; }
 -keep class com.lazzy.gallery.data.ExifMetadata { *; }
 
-# ML Kit Text Recognition & Face Detection
+# ML Kit Text Recognition
 -keep class com.google.mlkit.** { *; }
--keep class com.google.android.gms.internal.mlkit_vision_face.** { *; }
--keep class com.google.mlkit.vision.face.** { *; }
 -dontwarn com.google.mlkit.**
--dontwarn com.google.android.gms.internal.mlkit_vision_face.**

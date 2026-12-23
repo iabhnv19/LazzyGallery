@@ -97,8 +97,6 @@ dependencies {
     implementation(libs.androidx.work.runtime.ktx)
 
     implementation("com.google.android.gms:play-services-mlkit-text-recognition:19.0.2")
-    implementation("com.google.mlkit:face-detection:16.1.7")
-    implementation("org.tensorflow:tensorflow-lite:2.16.1")
 
     implementation("androidx.profileinstaller:profileinstaller:1.4.1")
     baselineProfile(project(":baselineprofile"))

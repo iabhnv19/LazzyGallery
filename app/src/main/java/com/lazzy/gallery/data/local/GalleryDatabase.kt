@@ -7,7 +7,7 @@ import androidx.room.RoomDatabase
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 
-@Database(entities = [MediaEntity::class, PersonEntity::class, MediaFaceEntity::class], version = 7, exportSchema = false)
+@Database(entities = [MediaEntity::class], version = 8, exportSchema = false)
 abstract class GalleryDatabase : RoomDatabase() {
     abstract fun mediaDao(): MediaDao
 
@@ -23,17 +23,18 @@ abstract class GalleryDatabase : RoomDatabase() {
             }
         }
 
-        // The previous People & Faces grouping used a position-based heuristic.
-        // It is replaced by embedding-based clustering, so stored groups are
-        // rebuilt from scratch on the next face scan.
-        private val MIGRATION_6_7 = object : Migration(6, 7) {
+        // Face recognition (People & Faces) is removed; drop its tables.
+        private val MIGRATION_6_8 = object : Migration(6, 8) {
             override fun migrate(db: SupportSQLiteDatabase) {
-                db.execSQL("ALTER TABLE media_index ADD COLUMN facesScanned INTEGER NOT NULL DEFAULT 0")
-                db.execSQL("ALTER TABLE media_faces ADD COLUMN embedding BLOB")
-                db.execSQL("ALTER TABLE media_faces ADD COLUMN quality REAL NOT NULL DEFAULT 0")
-                db.execSQL("ALTER TABLE persons ADD COLUMN faceEmbedding BLOB")
-                db.execSQL("DELETE FROM media_faces")
-                db.execSQL("DELETE FROM persons")
+                db.execSQL("DROP TABLE IF EXISTS media_faces")
+                db.execSQL("DROP TABLE IF EXISTS persons")
+            }
+        }
+
+        private val MIGRATION_7_8 = object : Migration(7, 8) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("DROP TABLE IF EXISTS media_faces")
+                db.execSQL("DROP TABLE IF EXISTS persons")
             }
         }
 
@@ -47,7 +48,7 @@ abstract class GalleryDatabase : RoomDatabase() {
                     GalleryDatabase::class.java,
                     "gallery_local_db"
                 )
-                .addMigrations(MIGRATION_5_6, MIGRATION_6_7)
+                .addMigrations(MIGRATION_5_6, MIGRATION_6_8, MIGRATION_7_8)
                 .fallbackToDestructiveMigration(dropAllTables = true)
                 .build()
                 INSTANCE = instance

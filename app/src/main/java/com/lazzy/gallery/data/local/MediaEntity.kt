@@ -43,8 +43,7 @@ data class MediaEntity(
     val aperture: String? = null,
     val iso: String? = null,
     val exposureTime: String? = null,
-    val focalLength: String? = null,
-    val facesScanned: Boolean = false
+    val focalLength: String? = null
 ) {
     fun toMediaModel(): MediaModel {
         return MediaModel(

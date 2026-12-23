@@ -27,11 +27,11 @@ import androidx.paging.map
 import androidx.print.PrintHelper
 import com.lazzy.gallery.data.local.GalleryDatabase
 import com.lazzy.gallery.data.local.MediaEntity
-import com.lazzy.gallery.data.local.MediaFaceEntity
-import com.lazzy.gallery.data.local.PersonEntity
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.FlowPreview
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
@@ -457,22 +457,25 @@ class MediaRepository(context: Context) {
         result
     }
 
-    suspend fun syncMediaStoreWithRoom(force: Boolean = false): Unit = withContext(Dispatchers.IO) {
-        syncMutex.withLock {
+    /** Returns true when Room rows actually changed, so UI state can be reloaded. */
+    suspend fun syncMediaStoreWithRoom(force: Boolean = false): Boolean = withContext(Dispatchers.IO) {
+        val changed = syncMutex.withLock {
             val now = System.currentTimeMillis()
             if (!force && lastSyncTimeMs != 0L && (now - lastSyncTimeMs) < SYNC_COOLDOWN_MS) {
-                return@withContext
+                return@withLock false
             }
-            syncMediaStoreWithRoomInternal()
+            val didChange = syncMediaStoreWithRoomInternal()
             lastSyncTimeMs = System.currentTimeMillis()
+            didChange
         }
 
         // Fill stored EXIF gradually off the scroll path. A small bounded batch
         // keeps background sync cheap even for very large libraries.
         backfillExifMetadata(120)
+        changed
     }
 
-    private suspend fun syncMediaStoreWithRoomInternal() {
+    private suspend fun syncMediaStoreWithRoomInternal(): Boolean {
         val existingRoomMap = try {
             mediaDao.getExistingSyncState().associate {
                 it.id to MediaStoreSyncEntry(it.dateModified, it.isTrashed)
@@ -512,18 +515,27 @@ class MediaRepository(context: Context) {
             if (entities.isNotEmpty()) {
                 try {
                     mediaDao.insertAll(entities)
-                } catch (_: Exception) { }
+                } catch (_: Exception) { return false }
             }
-            return
+            return entities.isNotEmpty()
         }
 
+        var changed = false
+
         // Remove items deleted outside the app.
-        val localTrashedIds = getTrashedIds()
+        val localTrashedIds = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            // On R+ trash state is tracked in MediaStore itself, so ids present
+            // there are kept; only pre-R local trash emulation needs this set.
+            emptySet()
+        } else {
+            getTrashedIds()
+        }
         val deletedIds = existingRoomMap.keys - mediaStoreMap.keys - localTrashedIds
         if (deletedIds.isNotEmpty()) {
             deletedIds.chunked(400).forEach { chunk ->
                 try {
                     mediaDao.deleteByIds(chunk)
+                    changed = true
                 } catch (_: Exception) { }
             }
         }
@@ -542,11 +554,13 @@ class MediaRepository(context: Context) {
             if (entities.isNotEmpty()) {
                 try {
                     mediaDao.insertAll(entities)
+                    changed = true
                 } catch (_: Exception) { }
             }
         }
 
         // Room is the source of truth; Paging/Flows will observe changes.
+        return changed
     }
 
     suspend fun hasCachedMedia(): Boolean = withContext(Dispatchers.IO) {
@@ -1214,10 +1228,9 @@ class MediaRepository(context: Context) {
     }
 
     fun setWallpaper(uri: Uri) {
-        val intent = Intent(Intent.ACTION_ATTACH_DATA).apply {
+        val intent = Intent(Intent.ACTION_SET_WALLPAPER).apply {
             setDataAndType(uri, "image/*")
-            putExtra("mimeType", "image/*")
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
         val chooser = Intent.createChooser(intent, "Set as")
         chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -1253,43 +1266,58 @@ class MediaRepository(context: Context) {
             onProgress(indexed, total)
 
             val unindexed = allMedia.filter { it.ocrText == null }
-            var current = indexed
-
-            for (item in unindexed) {
-                try {
-                    val uri = Uri.parse(item.uriString)
-                    var bitmap: android.graphics.Bitmap? = null
-                    try {
-                        context.contentResolver.openFileDescriptor(uri, "r")?.use { pfd ->
-                            val preprocessedBytes = RustBridge.nativePreprocessOcr(pfd.fd)
-                            if (preprocessedBytes != null && preprocessedBytes.isNotEmpty()) {
-                                bitmap = android.graphics.BitmapFactory.decodeByteArray(preprocessedBytes, 0, preprocessedBytes.size)
-                            }
-                        }
-                    } catch (_: Exception) { }
-
-                    if (bitmap == null) {
-                        bitmap = loadDownscaledBitmap(context, uri, 1024)
+            val results = mutableListOf<Pair<Long, String>>()
+            var processed = indexed
+            val batchSize = 4
+            for (batch in unindexed.chunked(batchSize)) {
+                // Process each batch concurrently; write results in one
+                // transaction afterwards to avoid grid churn during the scan.
+                val deferreds = batch.map { item ->
+                    async(Dispatchers.IO) {
+                        val text = ocrImageText(context, Uri.parse(item.uriString), recognizer)
+                        item.id to (text ?: "")
                     }
-
-                    val resolvedBitmap = bitmap
-                    if (resolvedBitmap != null) {
-                        val image = com.google.mlkit.vision.common.InputImage.fromBitmap(resolvedBitmap, 0)
-                        val text = recognizer.process(image).awaitText().text.trim()
-                        val textToSave = if (text.isNotBlank()) text else ""
-                        mediaDao.updateOcrText(item.id, textToSave)
-                        if (textToSave.isNotEmpty()) {
-                            current++
-                        }
-                    } else {
-                        mediaDao.updateOcrText(item.id, "")
-                    }
-                } catch (_: Exception) {
-                    try { mediaDao.updateOcrText(item.id, "") } catch (_: Exception) { }
                 }
-                onProgress(current, total)
+                val batchResults = deferreds.awaitAll()
+                for ((id, text) in batchResults) {
+                    results.add(Pair(id, text))
+                }
+                processed += batch.size
+                onProgress(processed, total)
+            }
+            if (results.isNotEmpty()) {
+                try { mediaDao.updateOcrTexts(results) } catch (_: Exception) { }
             }
         } catch (_: Exception) { }
+    }
+
+    /** Runs OCR on a single image. Returns null when no bitmap could be decoded. */
+    private suspend fun ocrImageText(
+        context: Context,
+        uri: Uri,
+        recognizer: com.google.mlkit.vision.text.TextRecognizer
+    ): String? {
+        var bitmap: android.graphics.Bitmap? = null
+        try {
+            context.contentResolver.openFileDescriptor(uri, "r")?.use { pfd ->
+                val preprocessedBytes = RustBridge.nativePreprocessOcr(pfd.fd)
+                if (preprocessedBytes != null && preprocessedBytes.isNotEmpty()) {
+                    bitmap = android.graphics.BitmapFactory.decodeByteArray(preprocessedBytes, 0, preprocessedBytes.size)
+                }
+            }
+        } catch (_: Exception) { }
+
+        if (bitmap == null) {
+            bitmap = loadDownscaledBitmap(context, uri, 1024)
+        }
+
+        if (bitmap == null) return null
+        return try {
+            val image = com.google.mlkit.vision.common.InputImage.fromBitmap(bitmap, 0)
+            recognizer.process(image).awaitText().text.trim()
+        } catch (_: Exception) {
+            null
+        }
     }
 
     suspend fun extractTextFromMedia(mediaId: Long, uri: Uri): String = withContext(Dispatchers.IO) {
@@ -1298,33 +1326,14 @@ class MediaRepository(context: Context) {
             return@withContext cachedEntity.ocrText
         }
 
-        try {
-            val recognizer = com.google.mlkit.vision.text.TextRecognition.getClient(
-                com.google.mlkit.vision.text.latin.TextRecognizerOptions.DEFAULT_OPTIONS
-            )
-            var bitmap: android.graphics.Bitmap? = null
-            try {
-                context.contentResolver.openFileDescriptor(uri, "r")?.use { pfd ->
-                    val preprocessedBytes = RustBridge.nativePreprocessOcr(pfd.fd)
-                    if (preprocessedBytes != null && preprocessedBytes.isNotEmpty()) {
-                        bitmap = android.graphics.BitmapFactory.decodeByteArray(preprocessedBytes, 0, preprocessedBytes.size)
-                    }
-                }
-            } catch (_: Exception) { }
-
-            val resolvedBitmap = bitmap ?: loadDownscaledBitmap(context, uri, 1024)
-
-            if (resolvedBitmap != null) {
-                val image = com.google.mlkit.vision.common.InputImage.fromBitmap(resolvedBitmap, 0)
-                val result = recognizer.process(image).awaitText().text.trim()
-                if (mediaId > 0L) {
-                    try { mediaDao.updateOcrText(mediaId, result) } catch (_: Exception) { }
-                }
-                return@withContext result
-            }
-        } catch (_: Exception) { }
-
-        ""
+        val recognizer = com.google.mlkit.vision.text.TextRecognition.getClient(
+            com.google.mlkit.vision.text.latin.TextRecognizerOptions.DEFAULT_OPTIONS
+        )
+        val text = ocrImageText(context, uri, recognizer)
+        if (mediaId > 0L) {
+            try { mediaDao.updateOcrText(mediaId, text ?: "") } catch (_: Exception) { }
+        }
+        text ?: ""
     }
 
     private fun loadDownscaledBitmap(context: Context, uri: Uri, maxDimension: Int): android.graphics.Bitmap? {
@@ -1370,8 +1379,8 @@ class MediaRepository(context: Context) {
      */
     fun createTrashIntent(uris: List<Uri>, trash: Boolean): PendingIntent? {
         val validUris = validMediaUris(uris)
+        if (validUris.isEmpty()) return null
         val action = if (trash) "trash" else "restore"
-        if (validUris.isEmpty()) throw IllegalStateException("No valid media items to $action")
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && MediaStore.canManageMedia(context)) {
             val values = ContentValues().apply {
@@ -1402,7 +1411,7 @@ class MediaRepository(context: Context) {
     /** Permanently deletes media. Returns a PendingIntent for consent, or null if done. */
     fun createDeleteIntent(uris: List<Uri>): PendingIntent? {
         val validUris = validMediaUris(uris)
-        if (validUris.isEmpty()) throw IllegalStateException("No valid media items to delete")
+        if (validUris.isEmpty()) return null
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && MediaStore.canManageMedia(context)) {
             deleteDirectly(validUris, allowRecoverable = false)
@@ -1415,12 +1424,15 @@ class MediaRepository(context: Context) {
             } catch (e: Exception) {
                 throw IllegalStateException("Could not delete media", e)
             }
-            clearLocalTrashed(validUris)
+            // Keep local trash bookkeeping until the MediaStore row actually
+            // disappears (the system delete dialog must be confirmed first).
             return intent
         }
         // Android 10 and below: direct delete, with a one-time consent prompt on API 29.
         val prompt = deleteDirectly(validUris, allowRecoverable = true)
-        clearLocalTrashed(validUris)
+        if (prompt == null) {
+            clearLocalTrashed(validUris)
+        }
         return prompt
     }
 
@@ -1530,7 +1542,9 @@ class MediaRepository(context: Context) {
                 if (visited[j]) continue
                 val h1 = hashedItems[i].second
                 val h2 = hashedItems[j].second
-                if (hammingDistance(h1, h2) <= 6 || (hashedItems[i].first.size > 0 && hashedItems[i].first.size == hashedItems[j].first.size)) {
+                val sameSize = hashedItems[j].first.size > 0 && hashedItems[i].first.size > 0 &&
+                    hashedItems[i].first.size == hashedItems[j].first.size
+                if (hammingDistance(h1, h2) <= 6 || sameSize) {
                     group.add(hashedItems[j].first)
                     visited[j] = true
                 }
@@ -1591,122 +1605,25 @@ class MediaRepository(context: Context) {
     suspend fun getSmartCategoryMedia(category: String): List<MediaModel> = withContext(Dispatchers.IO) {
         try {
             val all = fetchAllMedia()
-            all.filter { FaceDetectionHelper.categorizeMedia(it) == category }
+            all.filter { SmartCategoryHelper.categorizeMedia(it) == category }
         } catch (_: Exception) {
             emptyList()
         }
     }
 
-    fun observePersonsFlow(): Flow<List<PersonEntity>> {
-        return mediaDao.getAllPersonsFlow()
+    // Uses MediaStore DATE_ADDED, the only date column indexed in Room.
+    suspend fun getOnThisDayMemories(limit: Int = 120): List<MediaModel> = withContext(Dispatchers.IO) {
+        val today = java.time.LocalDate.now()
+        val monthDay = "%02d-%02d".format(today.monthValue, today.dayOfMonth)
+        val startOfTodaySec = today.atStartOfDay(java.time.ZoneId.systemDefault()).toEpochSecond()
+        val favoriteIds = getFavoriteIds()
+        mediaDao.getMediaOnThisDay(monthDay, startOfTodaySec, limit)
+            .map { it.toMediaModel().copy(isFavorite = favoriteIds.contains(it.id)) }
     }
 
-    suspend fun renamePerson(personId: Long, newName: String) = withContext(Dispatchers.IO) {
-        try {
-            mediaDao.updatePersonName(personId, newName)
-        } catch (_: Exception) { }
-    }
-
-    suspend fun fetchMediaByPerson(personId: Long): List<MediaModel> = withContext(Dispatchers.IO) {
-        try {
-            val favoriteIds = getFavoriteIds()
-            val list = mediaDao.getMediaByPersonId(personId).distinctBy { it.id }
-            list.map { it.toMediaModel().copy(isFavorite = favoriteIds.contains(it.id)) }
-        } catch (_: Exception) {
-            emptyList()
-        }
-    }
-
-    private fun findClosestPerson(
-        persons: List<PersonEntity>,
-        embedding: FloatArray
-    ): Pair<PersonEntity, Float>? {
-        var best: Pair<PersonEntity, Float>? = null
-        for (person in persons) {
-            val centroid = person.faceEmbedding?.let { FaceEmbedding.toFloatArray(it) } ?: continue
-            val distance = FaceEmbedding.euclideanDistance(centroid, embedding)
-            if (best == null || distance < best.second) {
-                best = person to distance
-            }
-        }
-        return best
-    }
-
-    suspend fun hasPendingFaceScans(): Boolean = withContext(Dispatchers.IO) {
-        try {
-            mediaDao.getPendingFaceScanCount() > 0
-        } catch (_: Exception) {
-            false
-        }
-    }
-
-    suspend fun scanFacesForMedia(limit: Int = 40): List<PersonEntity> = withContext(Dispatchers.IO) {
-        try {
-            val pending = mediaDao.getMediaPendingFaceScan(limit)
-            val persons = mediaDao.getAllPersons().toMutableList()
-
-            for (item in pending) {
-                val uri = Uri.parse(item.uriString)
-                val samples = FaceDetectionHelper.detectFaceSamples(context, uri)
-
-                for (sample in samples) {
-                    val embedding = sample.embedding ?: continue
-
-                    val closest = findClosestPerson(persons, embedding)
-                    val target: PersonEntity
-                    if (closest != null && closest.second <= FaceEmbedding.MATCH_THRESHOLD) {
-                        val person = closest.first
-                        val centroid = FaceEmbedding.toFloatArray(person.faceEmbedding!!)!!
-                        val merged = FaceEmbedding.average(centroid, embedding)
-                        val normalizedMerged = FaceEmbedding.normalize(merged) ?: embedding
-                        val embeddingBytes = FaceEmbedding.toBytes(normalizedMerged)
-                        mediaDao.updatePersonEmbedding(person.personId, embeddingBytes)
-                        target = person.copy(
-                            faceEmbedding = embeddingBytes,
-                            faceCount = person.faceCount + 1
-                        )
-                        persons[persons.indexOf(person)] = target
-                    } else {
-                        val name = "Person ${persons.size + 1}"
-                        val id = mediaDao.insertPerson(
-                            PersonEntity(
-                                name = name,
-                                coverUriString = uri.toString(),
-                                faceCount = 1,
-                                faceEmbedding = FaceEmbedding.toBytes(embedding)
-                            )
-                        )
-                        target = PersonEntity(
-                            personId = id,
-                            name = name,
-                            coverUriString = uri.toString(),
-                            faceCount = 1,
-                            faceEmbedding = FaceEmbedding.toBytes(embedding)
-                        )
-                        persons.add(target)
-                    }
-
-                    mediaDao.insertMediaFaces(
-                        listOf(
-                            MediaFaceEntity(
-                                mediaId = item.id,
-                                personId = target.personId,
-                                boundingBox = "${sample.boundingBox.left},${sample.boundingBox.top},${sample.boundingBox.right},${sample.boundingBox.bottom}",
-                                embedding = FaceEmbedding.toBytes(embedding),
-                                quality = sample.quality
-                            )
-                        )
-                    )
-                }
-
-                mediaDao.markFaceScanned(item.id)
-            }
-
-            mediaDao.recalculatePersonFaceCounts()
-            mediaDao.recalculatePersonCovers()
-            mediaDao.getAllPersons()
-        } catch (_: Exception) {
-            emptyList()
-        }
+    suspend fun getRandomMemories(limit: Int = 40): List<MediaModel> = withContext(Dispatchers.IO) {
+        val favoriteIds = getFavoriteIds()
+        mediaDao.getRandomMedia(limit)
+            .map { it.toMediaModel().copy(isFavorite = favoriteIds.contains(it.id)) }
     }
 }

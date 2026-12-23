@@ -135,6 +135,13 @@ interface MediaDao {
     @Query("UPDATE media_index SET ocrText = :text WHERE id = :id")
     suspend fun updateOcrText(id: Long, text: String)
 
+    @Transaction
+    suspend fun updateOcrTexts(entries: List<Pair<Long, String>>) {
+        for ((id, text) in entries) {
+            updateOcrText(id, text)
+        }
+    }
+
     @Query("UPDATE media_index SET pHash = :hash WHERE id = :id")
     suspend fun updatePHash(id: Long, hash: Long)
 
@@ -145,29 +152,6 @@ interface MediaDao {
         LIMIT :limit
     """)
     suspend fun getMediaMissingExif(limit: Int): List<MediaExifCandidate>
-
-    @Query("""
-        SELECT * FROM media_index
-        WHERE isVideo = 0 AND isTrashed = 0 AND isHidden = 0 AND facesScanned = 0
-        ORDER BY dateAdded DESC
-        LIMIT :limit
-    """)
-    suspend fun getMediaPendingFaceScan(limit: Int): List<MediaEntity>
-
-    @Query("SELECT COUNT(*) FROM media_index WHERE isVideo = 0 AND isTrashed = 0 AND isHidden = 0 AND facesScanned = 0")
-    suspend fun getPendingFaceScanCount(): Int
-
-    @Query("UPDATE media_index SET facesScanned = 1 WHERE id = :id")
-    suspend fun markFaceScanned(id: Long)
-
-    @Query("UPDATE persons SET faceCount = (SELECT COUNT(*) FROM media_faces f WHERE f.personId = persons.personId)")
-    suspend fun recalculatePersonFaceCounts()
-
-    @Query("UPDATE persons SET coverUriString = (SELECT m.uriString FROM media_index m JOIN media_faces f ON m.id = f.mediaId WHERE f.personId = persons.personId AND m.isTrashed = 0 AND m.isHidden = 0 ORDER BY m.dateAdded DESC LIMIT 1) WHERE EXISTS (SELECT 1 FROM media_faces f WHERE f.personId = persons.personId)")
-    suspend fun recalculatePersonCovers()
-
-    @Query("UPDATE persons SET faceEmbedding = :faceEmbedding WHERE personId = :personId")
-    suspend fun updatePersonEmbedding(personId: Long, faceEmbedding: ByteArray?)
 
     @Query("""
         UPDATE media_index SET
@@ -189,35 +173,27 @@ interface MediaDao {
         focalLength: String?
     )
 
+    @Query("""
+        SELECT * FROM media_index
+        WHERE isTrashed = 0 AND isHidden = 0 AND isVideo = 0
+          AND strftime('%m-%d', dateAdded, 'unixepoch', 'localtime') = :monthDay
+          AND dateAdded < :todayStartSec
+        ORDER BY dateAdded DESC
+        LIMIT :limit
+    """)
+    suspend fun getMediaOnThisDay(monthDay: String, todayStartSec: Long, limit: Int): List<MediaEntity>
+
+    @Query("""
+        SELECT * FROM media_index
+        WHERE isTrashed = 0 AND isHidden = 0 AND isVideo = 0
+        ORDER BY RANDOM()
+        LIMIT :limit
+    """)
+    suspend fun getRandomMedia(limit: Int): List<MediaEntity>
+
     @Query("SELECT COUNT(*) FROM media_index WHERE ocrText IS NOT NULL AND ocrText != ''")
     suspend fun getOcrIndexedCount(): Int
 
     @Query("UPDATE media_index SET ocrText = NULL")
     suspend fun clearAllOcrData()
-
-    @Query("SELECT * FROM persons ORDER BY faceCount DESC")
-    fun getAllPersonsFlow(): Flow<List<PersonEntity>>
-
-    @Query("SELECT * FROM persons ORDER BY faceCount DESC")
-    suspend fun getAllPersons(): List<PersonEntity>
-
-    @Query("SELECT * FROM persons WHERE personId = :personId")
-    suspend fun getPersonById(personId: Long): PersonEntity?
-
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
-    suspend fun insertPerson(person: PersonEntity): Long
-
-    @Query("UPDATE persons SET name = :name WHERE personId = :personId")
-    suspend fun updatePersonName(personId: Long, name: String)
-
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
-    suspend fun insertMediaFaces(faces: List<MediaFaceEntity>)
-
-    @Query("""
-        SELECT DISTINCT m.* FROM media_index m
-        JOIN media_faces f ON m.id = f.mediaId
-        WHERE f.personId = :personId AND m.isTrashed = 0 AND m.isHidden = 0
-        ORDER BY m.dateAdded DESC
-    """)
-    suspend fun getMediaByPersonId(personId: Long): List<MediaEntity>
 }

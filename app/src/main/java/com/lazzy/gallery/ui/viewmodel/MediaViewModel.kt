@@ -18,17 +18,11 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.conflate
-import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
-import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 @Immutable
@@ -48,7 +42,6 @@ data class DuplicateStatus(
 
 class MediaViewModel(private val repository: MediaRepository) : ViewModel() {
 
-    private val mediaLoadMutex = Mutex()
     @Volatile
     private var lastResumeSyncMs: Long = 0L
 
@@ -177,7 +170,7 @@ class MediaViewModel(private val repository: MediaRepository) : ViewModel() {
     fun setShowHiddenItems(enabled: Boolean) {
         repository.setShowHiddenItems(enabled)
         _showHiddenItems.value = enabled
-        loadMedia()
+        _dataVersion.value++
     }
 
     fun setDefaultStartScreen(route: String) {
@@ -203,7 +196,6 @@ class MediaViewModel(private val repository: MediaRepository) : ViewModel() {
                 _ocrStatus.value = OcrStatus(indexedCount = indexed, totalCount = total, isScanning = true)
             }
             _ocrStatus.value = _ocrStatus.value.copy(isScanning = false)
-            loadMedia()
         }
     }
 
@@ -211,7 +203,6 @@ class MediaViewModel(private val repository: MediaRepository) : ViewModel() {
         viewModelScope.launch(Dispatchers.IO) {
             repository.clearOcrData()
             loadOcrStatus()
-            loadMedia()
         }
     }
 
@@ -221,6 +212,19 @@ class MediaViewModel(private val repository: MediaRepository) : ViewModel() {
             withContext(Dispatchers.Main) {
                 onResult(text)
             }
+        }
+    }
+
+    private val _onThisDayMemories = MutableStateFlow<List<MediaModel>>(emptyList())
+    val onThisDayMemories: StateFlow<List<MediaModel>> = _onThisDayMemories
+
+    private val _surpriseMemories = MutableStateFlow<List<MediaModel>>(emptyList())
+    val surpriseMemories: StateFlow<List<MediaModel>> = _surpriseMemories
+
+    fun loadMemories() {
+        viewModelScope.launch(Dispatchers.IO) {
+            _onThisDayMemories.value = repository.getOnThisDayMemories()
+            _surpriseMemories.value = repository.getRandomMemories()
         }
     }
 
@@ -240,48 +244,6 @@ class MediaViewModel(private val repository: MediaRepository) : ViewModel() {
 
     fun clearDuplicates() {
         _duplicateStatus.value = DuplicateStatus()
-    }
-
-    val persons: StateFlow<List<com.lazzy.gallery.data.local.PersonEntity>> = repository.observePersonsFlow()
-        .flowOn(Dispatchers.Default)
-        .conflate()
-        .distinctUntilChanged()
-        .stateIn(
-            viewModelScope,
-            SharingStarted.WhileSubscribed(5_000),
-            emptyList()
-        )
-
-    private val _personMediaItems = MutableStateFlow<List<MediaModel>>(emptyList())
-    val personMediaItems: StateFlow<List<MediaModel>> = _personMediaItems
-
-    fun renamePerson(personId: Long, newName: String) {
-        viewModelScope.launch(Dispatchers.IO) {
-            repository.renamePerson(personId, newName)
-        }
-    }
-
-    fun loadPersonMedia(personId: Long) {
-        viewModelScope.launch(Dispatchers.IO) {
-            val items = repository.fetchMediaByPerson(personId)
-            _personMediaItems.value = items
-        }
-    }
-
-    private val _isScanningFaces = MutableStateFlow(false)
-    val isScanningFaces: StateFlow<Boolean> = _isScanningFaces
-
-    fun scanFaces(force: Boolean = false) {
-        if (_isScanningFaces.value) return
-        viewModelScope.launch(Dispatchers.IO) {
-            if (!force && !repository.hasPendingFaceScans()) return@launch
-
-            // Let initial UI/frame rendering settle before expensive ML work.
-            kotlinx.coroutines.delay(2_000)
-            _isScanningFaces.value = true
-            repository.scanFacesForMedia(30)
-            _isScanningFaces.value = false
-        }
     }
 
     fun setCurrentViewedMedia(id: Long?, index: Int = -1) {
@@ -318,14 +280,20 @@ class MediaViewModel(private val repository: MediaRepository) : ViewModel() {
                 "album" -> if (decodedAlbum.isNotBlank()) repository.fetchMediaByAlbum(decodedAlbum) else repository.searchMedia("", FilterType.ALL, 1500)
                 "favorites" -> repository.searchMedia("", FilterType.FAVORITES, 2000)
                 "bin" -> repository.fetchAllMedia(includeTrashed = true).filter { it.isTrashed }
-                "person" -> _personMediaItems.value
+                "memory" -> _onThisDayMemories.value
+                "surprise" -> _surpriseMemories.value
                 else -> repository.searchMedia("", FilterType.ALL, 1500)
             }
             _detailMediaItems.value = items
         }
     }
 
+    private var lastSearchQuery = ""
+    private var lastSearchCategory = "All"
+
     fun searchMedia(query: String, category: String = "All") {
+        lastSearchQuery = query.trim()
+        lastSearchCategory = category
         viewModelScope.launch(Dispatchers.IO) {
             val q = query.trim()
             // Use DB for text + coarse type filters; apply remaining category rules in-memory on bounded result.
@@ -360,7 +328,7 @@ class MediaViewModel(private val repository: MediaRepository) : ViewModel() {
                         }
                         "Selfies" -> item.width > 0 && item.height > 0 && item.height > item.width * 1.3
                         "Has Text" -> !item.ocrText.isNullOrBlank()
-                        else -> com.lazzy.gallery.data.FaceDetectionHelper.categorizeMedia(item) == category
+                        else -> com.lazzy.gallery.data.SmartCategoryHelper.categorizeMedia(item) == category
                     }
                 }
             }
@@ -368,8 +336,10 @@ class MediaViewModel(private val repository: MediaRepository) : ViewModel() {
         }
     }
 
+    private val _dataVersion = MutableStateFlow(0)
+
     @OptIn(ExperimentalCoroutinesApi::class)
-    val pagedMediaItems: Flow<PagingData<MediaModel>> = _sortOrder
+    val pagedMediaItems: Flow<PagingData<MediaModel>> = combine(_sortOrder, _dataVersion) { sort, _ -> sort }
         .flatMapLatest { sort -> repository.getPagedMediaFlow(sort) }
         .cachedIn(viewModelScope)
 
@@ -386,36 +356,43 @@ class MediaViewModel(private val repository: MediaRepository) : ViewModel() {
 
             _isInitialLoadComplete.value = true
 
-            // Sync with MediaStore in background after startup settles so first scroll stays smooth.
+            // Sync immediately so newly added photos show up on a cold open.
             launch {
-                kotlinx.coroutines.delay(20_000)
-                try {
-                    repository.syncMediaStoreWithRoom()
-                } catch (_: Exception) { }
+                try { syncAndRefresh() } catch (_: Exception) { }
             }
 
-            // Listen for external MediaStore changes.
+            // Listen for external MediaStore changes (camera, downloads, file manager).
             launch {
-                kotlinx.coroutines.delay(25_000)
                 repository.observeMediaStoreChanges().collect {
-                    repository.syncMediaStoreWithRoom()
+                    try { syncAndRefresh(force = true) } catch (_: Exception) { }
                 }
             }
         }
     }
 
-    fun forceRefreshMediaStore() {
-        viewModelScope.launch(Dispatchers.IO) {
-            repository.syncMediaStoreWithRoom(force = true)
-            _isInitialLoadComplete.value = true
+    private suspend fun syncAndRefresh(force: Boolean = false) {
+        if (repository.syncMediaStoreWithRoom(force = force)) {
+            refreshDependentState()
         }
     }
 
-    fun loadMedia(publishLoadedState: Boolean = true) {
+    /** Reloads one-shot screen state that Room Flow/Paging does not observe directly. */
+    private fun refreshDependentState() {
+        _dataVersion.value++
+        loadTrashedMedia()
+        loadFavoriteMedia()
+        loadMemories()
+        if (lastAlbumName.isNotBlank()) loadAlbumMedia(lastAlbumName)
+        if (lastDetailSource.isNotBlank()) loadDetailMedia(lastDetailSource, lastDetailAlbumName)
+        if (lastSearchQuery.isNotBlank() || lastSearchCategory != "All") {
+            searchMedia(lastSearchQuery, lastSearchCategory)
+        }
+    }
+
+    fun forceRefreshMediaStore() {
         viewModelScope.launch(Dispatchers.IO) {
-            mediaLoadMutex.withLock {
-                _isInitialLoadComplete.value = true
-            }
+            syncAndRefresh(force = true)
+            _isInitialLoadComplete.value = true
         }
     }
 
@@ -425,7 +402,7 @@ class MediaViewModel(private val repository: MediaRepository) : ViewModel() {
             val now = System.currentTimeMillis()
             if (now - lastResumeSyncMs < 30_000L) return@launch
             lastResumeSyncMs = now
-            repository.syncMediaStoreWithRoom()
+            syncAndRefresh(force = true)
         }
     }
 
@@ -434,10 +411,7 @@ class MediaViewModel(private val repository: MediaRepository) : ViewModel() {
         viewModelScope.launch(Dispatchers.IO) {
             repository.retryPendingOperations()
             repository.syncMediaStoreWithRoom(force = true)
-            loadTrashedMedia()
-            loadFavoriteMedia()
-            if (lastAlbumName.isNotBlank()) loadAlbumMedia(lastAlbumName)
-            loadDetailMedia(lastDetailSource, lastDetailAlbumName)
+            refreshDependentState()
             _isInitialLoadComplete.value = true
         }
     }
@@ -460,7 +434,7 @@ class MediaViewModel(private val repository: MediaRepository) : ViewModel() {
 
     fun toggleHideAlbum(albumName: String) {
         repository.toggleHideAlbum(albumName)
-        // Albums flow/paging reflect hidden albums on next refresh/sync.
+        _dataVersion.value++
     }
 
     suspend fun getAlbumInfo(albumName: String): AlbumInfo {
@@ -569,12 +543,12 @@ class MediaViewModel(private val repository: MediaRepository) : ViewModel() {
 
     fun toggleHideMedia(mediaId: Long) {
         repository.toggleHideMedia(mediaId)
-        loadMedia()
+        _dataVersion.value++
     }
 
     fun toggleFavorite(mediaId: Long): Boolean {
         val isFav = repository.toggleFavorite(mediaId)
-        loadMedia()
+        _dataVersion.value++
         loadFavoriteMedia()
         return isFav
     }
@@ -584,7 +558,6 @@ class MediaViewModel(private val repository: MediaRepository) : ViewModel() {
     fun renameMedia(media: MediaModel, newName: String) {
         viewModelScope.launch(Dispatchers.IO) {
             repository.renameMedia(media, newName)
-            loadMedia()
         }
     }
 
@@ -611,14 +584,12 @@ class MediaViewModel(private val repository: MediaRepository) : ViewModel() {
     fun createNewAlbum(albumName: String) {
         viewModelScope.launch(Dispatchers.IO) {
             repository.createNewAlbum(albumName)
-            loadMedia()
         }
     }
 
     fun copyMediaToAlbum(media: MediaModel, targetAlbumName: String) {
         viewModelScope.launch(Dispatchers.IO) {
             repository.copyMediaToAlbum(media, targetAlbumName)
-            loadMedia()
         }
     }
 }

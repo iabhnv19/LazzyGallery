@@ -400,8 +400,7 @@ fun SettingsScreen(
                             try {
                                 context.cacheDir.deleteRecursively()
                                 cacheSizeBytes = getDirectorySize(context.cacheDir)
-                                viewModel.loadMedia()
-                                Toast.makeText(context, "Cache cleared & display refreshed", Toast.LENGTH_SHORT).show()
+                                Toast.makeText(context, "Cache cleared", Toast.LENGTH_SHORT).show()
                             } catch (_: Exception) {
                                 Toast.makeText(context, "Failed to clear cache", Toast.LENGTH_SHORT).show()
                             }
@@ -416,7 +415,7 @@ fun SettingsScreen(
                             Icon(Icons.Default.Refresh, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                         },
                         modifier = Modifier.clickable {
-                            viewModel.loadMedia()
+                            viewModel.forceRefreshMediaStore()
                             Toast.makeText(context, "Rescanning media library...", Toast.LENGTH_SHORT).show()
                         },
                         colors = ListItemDefaults.colors(containerColor = androidx.compose.ui.graphics.Color.Transparent)

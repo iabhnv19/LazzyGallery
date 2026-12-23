@@ -1,5 +1,6 @@
 package com.lazzy.gallery.ui.screens
 
+import android.net.Uri
 import androidx.compose.animation.AnimatedVisibilityScope
 import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.animation.SharedTransitionScope
@@ -7,7 +8,6 @@ import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -19,16 +19,15 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
-import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.ui.layout.ContentScale
-import coil.compose.AsyncImage
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CopyAll
 import androidx.compose.material.icons.filled.Description
@@ -37,27 +36,26 @@ import androidx.compose.material.icons.filled.Pets
 import androidx.compose.material.icons.filled.Restaurant
 import androidx.compose.material.icons.filled.Smartphone
 import androidx.compose.material.icons.filled.Terrain
-import androidx.compose.material.icons.filled.TextFields
-import com.lazzy.gallery.data.FaceDetectionHelper
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Search
-import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
+import androidx.compose.material.icons.outlined.TextFields
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TextField
+import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.carousel.HorizontalMultiBrowseCarousel
+import androidx.compose.material3.carousel.rememberCarouselState
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -72,16 +70,24 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import coil.compose.AsyncImage
+import com.lazzy.gallery.data.MediaModel
+import java.time.LocalDate
 import com.lazzy.gallery.ui.components.MediaGridThumbnail
 import com.lazzy.gallery.ui.viewmodel.MediaViewModel
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalSharedTransitionApi::class)
 @Composable
@@ -90,33 +96,29 @@ fun SearchScreen(
     sharedTransitionScope: SharedTransitionScope? = null,
     animatedVisibilityScope: AnimatedVisibilityScope? = null,
     onMediaClick: (Long) -> Unit,
-    onPersonClick: (Long, String) -> Unit = { _, _ -> },
-    onNavigateToPeople: () -> Unit = {}
+    onMemoryClick: (Long, String) -> Unit = { id, _ -> onMediaClick(id) }
 ) {
     var searchQuery by remember { mutableStateOf("") }
     var selectedCategory by remember { mutableStateOf("All") }
     var isSearchActive by remember { mutableStateOf(false) }
-    val isDarkMode by viewModel.isDarkMode.collectAsState()
 
     val focusRequester = remember { FocusRequester() }
     val focusManager = LocalFocusManager.current
 
     val filteredItems by viewModel.searchResults.collectAsState()
     val ocrStatus by viewModel.ocrStatus.collectAsState()
-    val persons by viewModel.persons.collectAsState()
-    val isScanningFaces by viewModel.isScanningFaces.collectAsState()
+    val duplicateStatus by viewModel.duplicateStatus.collectAsState()
+    val memories by viewModel.onThisDayMemories.collectAsState()
+    val surpriseMemories by viewModel.surpriseMemories.collectAsState()
 
     LaunchedEffect(Unit) {
         viewModel.loadOcrStatus()
-        viewModel.scanFaces()
+        // Fresh random picks each time Search is opened.
+        viewModel.loadMemories()
     }
 
-    val isSearchActiveOrNotEmpty = isSearchActive || searchQuery.isNotEmpty() || selectedCategory != "All"
-
     LaunchedEffect(isSearchActive) {
-        if (isSearchActive) {
-            focusRequester.requestFocus()
-        }
+        if (isSearchActive) focusRequester.requestFocus()
     }
 
     LaunchedEffect(searchQuery, selectedCategory) {
@@ -125,25 +127,14 @@ fun SearchScreen(
         viewModel.searchMedia(searchQuery, selectedCategory)
     }
 
-    val primaryColor = MaterialTheme.colorScheme.primary
-    val headerBackground = primaryColor.copy(alpha = 0.22f).compositeOver(MaterialTheme.colorScheme.background)
-
-    val animatedHorizontalPadding by animateDpAsState(
-        targetValue = if (isSearchActiveOrNotEmpty) 8.dp else 16.dp,
-        animationSpec = spring(dampingRatio = 0.78f, stiffness = 300f),
-        label = "HorizontalPaddingAnim"
-    )
-
-    val animatedTopPadding by animateDpAsState(
-        targetValue = if (isSearchActiveOrNotEmpty) 4.dp else 16.dp,
-        animationSpec = spring(dampingRatio = 0.78f, stiffness = 300f),
-        label = "TopPaddingAnim"
-    )
-
-    val animatedCornerRadius by animateDpAsState(
-        targetValue = if (isSearchActiveOrNotEmpty) 16.dp else 28.dp,
-        animationSpec = spring(dampingRatio = 0.78f, stiffness = 300f),
-        label = "CornerRadiusAnim"
+    val isBrowsing = searchQuery.isBlank() && selectedCategory == "All"
+    val headerBackground = MaterialTheme.colorScheme.primary
+        .copy(alpha = 0.22f)
+        .compositeOver(MaterialTheme.colorScheme.background)
+    val searchCornerRadius by animateDpAsState(
+        targetValue = if (isSearchActive) 20.dp else 28.dp,
+        animationSpec = spring(dampingRatio = 0.8f, stiffness = 320f),
+        label = "SearchFieldShape"
     )
 
     Scaffold(
@@ -172,498 +163,507 @@ fun SearchScreen(
                 .padding(top = innerPadding.calculateTopPadding())
                 .clip(RoundedCornerShape(topStart = 32.dp, topEnd = 32.dp)),
             shape = RoundedCornerShape(topStart = 32.dp, topEnd = 32.dp),
-            color = MaterialTheme.colorScheme.surfaceContainerLowest,
-            tonalElevation = 1.dp
+            color = MaterialTheme.colorScheme.surfaceContainerLowest
         ) {
-            Column(
-                modifier = Modifier.fillMaxSize()
-            ) {
-                Box(
+            Column(modifier = Modifier.fillMaxSize()) {
+                TextField(
+                    value = searchQuery,
+                    onValueChange = { searchQuery = it },
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = animatedHorizontalPadding)
-                        .padding(top = animatedTopPadding)
-                ) {
-                    OutlinedTextField(
-                        value = searchQuery,
-                        onValueChange = {
-                            searchQuery = it
-                            if (it.isNotEmpty()) isSearchActive = true
-                        },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .focusRequester(focusRequester)
-                            .onFocusChanged { focusState ->
-                                if (focusState.isFocused) {
-                                    isSearchActive = true
-                                }
-                            },
-                        placeholder = { Text("Search photos, text and more...") },
-                        leadingIcon = {
-                            Icon(
-                                imageVector = Icons.Outlined.Search,
-                                contentDescription = "Search"
-                            )
-                        },
-                        trailingIcon = {
-                            if (isSearchActiveOrNotEmpty) {
-                                IconButton(onClick = {
-                                    searchQuery = ""
-                                    isSearchActive = false
-                                    focusManager.clearFocus()
-                                }) {
-                                    Icon(
-                                        imageVector = Icons.Outlined.Close,
-                                        contentDescription = "Clear and close search"
-                                    )
-                                }
-                            }
-                        },
-                        shape = RoundedCornerShape(animatedCornerRadius),
-                        singleLine = true,
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = MaterialTheme.colorScheme.primary,
-                            unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f),
-                            focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.5f),
-                            unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.3f)
+                        .padding(horizontal = 16.dp, vertical = 12.dp)
+                        .focusRequester(focusRequester)
+                        .onFocusChanged { isSearchActive = it.isFocused },
+                    placeholder = {
+                        Text(
+                            "Search photos, text and more",
+                            style = MaterialTheme.typography.bodyLarge
                         )
+                    },
+                    leadingIcon = {
+                        Icon(Icons.Outlined.Search, contentDescription = "Search")
+                    },
+                    trailingIcon = {
+                        if (searchQuery.isNotEmpty() || isSearchActive) {
+                            IconButton(onClick = {
+                                searchQuery = ""
+                                isSearchActive = false
+                                focusManager.clearFocus()
+                            }) {
+                                Icon(Icons.Outlined.Close, contentDescription = "Clear search")
+                            }
+                        }
+                    },
+                    shape = RoundedCornerShape(searchCornerRadius),
+                    singleLine = true,
+                    colors = TextFieldDefaults.colors(
+                        focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                        focusedIndicatorColor = Color.Transparent,
+                        unfocusedIndicatorColor = Color.Transparent,
+                        focusedTextColor = MaterialTheme.colorScheme.onSurface,
+                        unfocusedTextColor = MaterialTheme.colorScheme.onSurface,
+                        focusedPlaceholderColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                        unfocusedPlaceholderColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                        focusedLeadingIconColor = MaterialTheme.colorScheme.primary,
+                        unfocusedLeadingIconColor = MaterialTheme.colorScheme.onSurfaceVariant
                     )
-                }
+                )
 
-                val categories = listOf("All", "Pets", "Food", "Documents & Receipts", "Nature", "Screenshots", "Has Text", "Videos")
+                val categories = listOf(
+                    "All", "Pets", "Food", "Documents & Receipts",
+                    "Nature", "Screenshots", "Has Text", "Videos"
+                )
                 LazyRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    contentPadding = PaddingValues(horizontal = animatedHorizontalPadding),
-                    modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp)
+                    contentPadding = PaddingValues(horizontal = 16.dp),
+                    modifier = Modifier.fillMaxWidth()
                 ) {
                     items(categories) { category ->
                         val isSelected = selectedCategory == category
                         FilterChip(
                             selected = isSelected,
-                            onClick = { selectedCategory = if (isSelected) "All" else category },
+                            onClick = {
+                                selectedCategory = if (isSelected) "All" else category
+                                focusManager.clearFocus()
+                            },
                             label = {
                                 Text(
-                                    text = category,
-                                    style = MaterialTheme.typography.labelMedium.copy(
-                                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
+                                    category,
+                                    style = MaterialTheme.typography.labelLarge.copy(
+                                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium
                                     )
                                 )
                             },
                             shape = RoundedCornerShape(20.dp),
                             colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = MaterialTheme.colorScheme.primary,
-                                selectedLabelColor = MaterialTheme.colorScheme.onPrimary,
-                                containerColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.6f),
-                                labelColor = MaterialTheme.colorScheme.onSurface
+                                selectedContainerColor = MaterialTheme.colorScheme.secondaryContainer,
+                                selectedLabelColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                                containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                                labelColor = MaterialTheme.colorScheme.onSurfaceVariant
                             ),
-                            border = FilterChipDefaults.filterChipBorder(
-                                enabled = true,
-                                selected = isSelected,
-                                borderColor = Color.Transparent,
-                                selectedBorderColor = MaterialTheme.colorScheme.primary
-                            )
+                            border = null
                         )
                     }
                 }
 
-                Spacer(modifier = Modifier.height(8.dp))
+                Spacer(modifier = Modifier.height(12.dp))
 
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(horizontal = 16.dp)
-                ) {
-                    if (searchQuery.isBlank() && selectedCategory == "All") {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(vertical = 16.dp)
-                            .verticalScroll(androidx.compose.foundation.rememberScrollState()),
-                        horizontalAlignment = Alignment.CenterHorizontally
-                    ) {
-                        if (persons.isNotEmpty() || isScanningFaces) {
-                            Column(
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clickable { onNavigateToPeople() },
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Text(
-                                        text = "People & Faces",
-                                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                                        color = MaterialTheme.colorScheme.onSurface
-                                    )
-                                    Text(
-                                        text = "See all →",
-                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                                        color = MaterialTheme.colorScheme.primary
-                                    )
-                                }
-                                Spacer(modifier = Modifier.height(10.dp))
-                                if (isScanningFaces && persons.isEmpty()) {
-                                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)))
-                                } else {
-                                    LazyRow(
-                                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                        modifier = Modifier.fillMaxWidth()
-                                    ) {
-                                        items(persons, key = { it.personId }) { person ->
-                                            Column(
-                                                horizontalAlignment = Alignment.CenterHorizontally,
-                                                modifier = Modifier.clickable {
-                                                    onPersonClick(person.personId, person.name)
-                                                }
-                                            ) {
-                                                Box(
-                                                    modifier = Modifier
-                                                        .size(72.dp)
-                                                        .clip(CircleShape)
-                                                        .background(MaterialTheme.colorScheme.surfaceVariant)
-                                                ) {
-                                                    AsyncImage(
-                                                        model = person.coverUriString,
-                                                        contentDescription = person.name,
-                                                        modifier = Modifier.fillMaxSize(),
-                                                        contentScale = ContentScale.Crop
-                                                    )
-                                                }
-                                                Spacer(modifier = Modifier.height(4.dp))
-                                                Text(
-                                                    text = person.name,
-                                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
-                                                    color = MaterialTheme.colorScheme.onSurface,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis
-                                                )
-                                                Text(
-                                                    text = "${person.faceCount} photos",
-                                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                                )
-                                            }
-                                        }
-                                    }
-                                }
-                                Spacer(modifier = Modifier.height(20.dp))
-                            }
-                        }
-
-                        Text(
-                            text = "AI Smart Categories",
-                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                            color = MaterialTheme.colorScheme.onSurface,
-                            modifier = Modifier.align(Alignment.Start)
-                        )
-                        Spacer(modifier = Modifier.height(10.dp))
-
-                        Column(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalArrangement = Arrangement.spacedBy(12.dp)
-                        ) {
-                            SmartCategorySpecs.chunked(2).forEach { rowSpecs ->
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                                ) {
-                                    rowSpecs.forEach { spec ->
-                                        val bgColor = if (isDarkMode) spec.darkBg else spec.lightBg
-                                        val textColor = if (isDarkMode) spec.darkText else spec.lightText
-                                        Surface(
-                                            onClick = { selectedCategory = if (spec.title == "Documents") "Documents & Receipts" else spec.title },
-                                            shape = RoundedCornerShape(22.dp),
-                                            color = bgColor,
-                                            modifier = Modifier
-                                                .weight(1f)
-                                                .height(95.dp)
-                                        ) {
-                                            Row(
-                                                modifier = Modifier
-                                                    .fillMaxSize()
-                                                    .padding(horizontal = 16.dp, vertical = 12.dp),
-                                                horizontalArrangement = Arrangement.SpaceBetween,
-                                                verticalAlignment = Alignment.CenterVertically
-                                            ) {
-                                                Text(
-                                                    text = spec.title,
-                                                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                                                    color = textColor
-                                                )
-                                                Box(
-                                                    modifier = Modifier
-                                                        .size(38.dp)
-                                                        .clip(CircleShape)
-                                                        .background(textColor.copy(alpha = 0.18f)),
-                                                    contentAlignment = Alignment.Center
-                                                ) {
-                                                    Icon(
-                                                        imageVector = spec.icon,
-                                                        contentDescription = spec.title,
-                                                        tint = textColor,
-                                                        modifier = Modifier.size(20.dp)
-                                                    )
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-
-                        Spacer(modifier = Modifier.height(20.dp))
-
-                        Card(
-                            shape = RoundedCornerShape(24.dp),
-                            colors = CardDefaults.cardColors(
-                                containerColor = if (isDarkMode) Color(0xFF1E2638) else Color(0xFFEEF2FF)
-                            ),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Column(
-                                modifier = Modifier.padding(20.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.TextFields,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.size(22.dp)
-                                    )
-                                    Text(
-                                        text = "Photo Text Search (OCR)",
-                                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                                        color = MaterialTheme.colorScheme.onSurface
-                                    )
-                                }
-                                Spacer(modifier = Modifier.height(6.dp))
-                                Text(
-                                    text = if (ocrStatus.isScanning) {
-                                        "Scanning photos for text: ${ocrStatus.indexedCount} / ${ocrStatus.totalCount}"
-                                    } else if (ocrStatus.indexedCount > 0) {
-                                        "${ocrStatus.indexedCount} photos indexed for text search"
-                                    } else {
-                                        "Scan images to search text inside screenshots, documents & receipts"
-                                    },
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    textAlign = androidx.compose.ui.text.style.TextAlign.Center
-                                )
-
-                                if (ocrStatus.isScanning) {
-                                    Spacer(modifier = Modifier.height(12.dp))
-                                    LinearProgressIndicator(
-                                        progress = {
-                                            if (ocrStatus.totalCount > 0) ocrStatus.indexedCount.toFloat() / ocrStatus.totalCount else 0f
-                                        },
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .clip(RoundedCornerShape(8.dp))
-                                    )
-                                } else {
-                                    Spacer(modifier = Modifier.height(12.dp))
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Button(
-                                            onClick = { viewModel.startOcrIndexing() },
-                                            shape = RoundedCornerShape(16.dp),
-                                            modifier = Modifier.weight(1f)
-                                        ) {
-                                            Text(if (ocrStatus.indexedCount > 0) "Re-index" else "Index Photos")
-                                        }
-                                        if (ocrStatus.indexedCount > 0) {
-                                            OutlinedButton(
-                                                onClick = { viewModel.clearOcrIndexing() },
-                                                shape = RoundedCornerShape(16.dp),
-                                                modifier = Modifier.weight(1f)
-                                            ) {
-                                                Text("Clear Data")
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-
-                        Spacer(modifier = Modifier.height(16.dp))
-
-                        val duplicateStatus by viewModel.duplicateStatus.collectAsState()
-
-                        Card(
-                            shape = RoundedCornerShape(24.dp),
-                            colors = CardDefaults.cardColors(
-                                containerColor = if (isDarkMode) Color(0xFF132E2B) else Color(0xFFE6FFFA)
-                            ),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Column(
-                                modifier = Modifier.padding(20.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.CopyAll,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.size(22.dp)
-                                    )
-                                    Text(
-                                        text = "Duplicate Photo Finder (Rust Native)",
-                                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                                        color = MaterialTheme.colorScheme.onSurface
-                                    )
-                                }
-                                Spacer(modifier = Modifier.height(6.dp))
-                                Text(
-                                    text = if (duplicateStatus.isScanning) {
-                                        "Scanning for duplicates: ${duplicateStatus.scannedCount} / ${duplicateStatus.totalCount}"
-                                    } else if (duplicateStatus.duplicateGroups.isNotEmpty()) {
-                                        val totalDuplicates = duplicateStatus.duplicateGroups.sumOf { it.size - 1 }
-                                        "Found $totalDuplicates duplicate photos in ${duplicateStatus.duplicateGroups.size} groups"
-                                    } else {
-                                        "Scan library for duplicate and similar photos using Rust perceptual hashing"
-                                    },
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    textAlign = androidx.compose.ui.text.style.TextAlign.Center
-                                )
-
-                                if (duplicateStatus.isScanning) {
-                                    Spacer(modifier = Modifier.height(12.dp))
-                                    LinearProgressIndicator(
-                                        progress = {
-                                            if (duplicateStatus.totalCount > 0) duplicateStatus.scannedCount.toFloat() / duplicateStatus.totalCount else 0f
-                                        },
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .clip(RoundedCornerShape(8.dp))
-                                    )
-                                } else {
-                                    Spacer(modifier = Modifier.height(12.dp))
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Button(
-                                            onClick = { viewModel.scanForDuplicates() },
-                                            shape = RoundedCornerShape(16.dp),
-                                            modifier = Modifier.weight(1f)
-                                        ) {
-                                            Text("Find Duplicates")
-                                        }
-                                        if (duplicateStatus.duplicateGroups.isNotEmpty()) {
-                                            OutlinedButton(
-                                                onClick = { viewModel.clearDuplicates() },
-                                                shape = RoundedCornerShape(16.dp),
-                                                modifier = Modifier.weight(1f)
-                                            ) {
-                                                Text("Clear Results")
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-
-                        if (duplicateStatus.duplicateGroups.isNotEmpty()) {
-                            Spacer(modifier = Modifier.height(16.dp))
-                            Text(
-                                text = "Duplicate Groups",
-                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                                modifier = Modifier.align(Alignment.Start)
-                            )
-                            Spacer(modifier = Modifier.height(8.dp))
-                            duplicateStatus.duplicateGroups.forEachIndexed { groupIndex, group ->
-                                Text(
-                                    text = "Group ${groupIndex + 1} (${group.size} items)",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.align(Alignment.Start).padding(vertical = 4.dp)
-                                )
-                                LazyVerticalGrid(
-                                    columns = GridCells.Fixed(3),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(130.dp),
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    items(group, key = { it.id }) { item ->
-                                        MediaGridThumbnail(
-                                            media = item,
-                                            onClick = {
-                                                viewModel.setCurrentViewedMediaId(item.id)
-                                                onMediaClick(item.id)
-                                            }
-                                        )
-                                    }
-                                }
-                                Spacer(modifier = Modifier.height(8.dp))
-                            }
-                        }
-                        Spacer(modifier = Modifier.height(140.dp))
-                    }
+                if (isBrowsing) {
+                    BrowseContent(
+                        viewModel = viewModel,
+                        memories = memories,
+                        surpriseMemories = surpriseMemories,
+                        ocrStatus = ocrStatus,
+                        duplicateStatus = duplicateStatus,
+                        onCategorySelected = { selectedCategory = it },
+                        onMediaClick = onMediaClick,
+                        onMemoryClick = onMemoryClick
+                    )
                 } else if (filteredItems.isEmpty()) {
                     Box(
                         modifier = Modifier.fillMaxSize(),
                         contentAlignment = Alignment.Center
                     ) {
-                        Text(
-                            text = "No results found for \"$searchQuery\"",
-                            style = MaterialTheme.typography.bodyLarge,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            modifier = Modifier.padding(32.dp)
+                        ) {
+                            Icon(
+                                Icons.Outlined.Search,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(40.dp)
+                            )
+                            Spacer(modifier = Modifier.height(12.dp))
+                            Text(
+                                "No results found",
+                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold)
+                            )
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Text(
+                                if (searchQuery.isNotBlank()) "Nothing matches \"$searchQuery\"" else "No photos in this category",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                textAlign = TextAlign.Center
+                            )
+                        }
                     }
                 } else {
-                    val gridState = rememberLazyGridState()
                     val currentViewedId by viewModel.currentViewedMediaId.collectAsState()
-
                     LazyVerticalGrid(
-                        state = gridState,
                         columns = GridCells.Fixed(3),
                         modifier = Modifier.fillMaxSize(),
-                        contentPadding = PaddingValues(
-                            top = 8.dp,
-                            bottom = 140.dp
-                        ),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                        contentPadding = PaddingValues(start = 8.dp, end = 8.dp, bottom = 140.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         items(
                             items = filteredItems,
                             key = { it.id },
                             contentType = { if (it.isVideo) "video_thumbnail" else "photo_thumbnail" }
                         ) { item ->
-                            val onClick = remember(item.id) {
-                                {
-                                    viewModel.setCurrentViewedMediaId(item.id)
-                                    onMediaClick(item.id)
-                                }
-                            }
                             MediaGridThumbnail(
                                 media = item,
                                 isTargetSharedItem = currentViewedId == item.id,
                                 sharedTransitionScope = sharedTransitionScope,
                                 animatedVisibilityScope = animatedVisibilityScope,
-                                onClick = onClick
+                                onClick = {
+                                    viewModel.setCurrentViewedMediaId(item.id)
+                                    onMediaClick(item.id)
+                                }
                             )
                         }
                     }
                 }
-              }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun BrowseContent(
+    viewModel: MediaViewModel,
+    memories: List<MediaModel>,
+    surpriseMemories: List<MediaModel>,
+    ocrStatus: com.lazzy.gallery.ui.viewmodel.OcrStatus,
+    duplicateStatus: com.lazzy.gallery.ui.viewmodel.DuplicateStatus,
+    onCategorySelected: (String) -> Unit,
+    onMediaClick: (Long) -> Unit,
+    onMemoryClick: (Long, String) -> Unit
+) {
+    val todayLabel = remember {
+        DateTimeFormatter.ofPattern("MMMM d")
+            .format(LocalDate.now())
+    }
+    val memoryGroups = remember(memories) {
+        memories
+            .groupBy { Instant.ofEpochSecond(it.dateAdded).atZone(ZoneId.systemDefault()).year }
+            .toList()
+            .sortedByDescending { it.first }
+    }
+    val slides = remember(memoryGroups, surpriseMemories) {
+        buildList {
+            memoryGroups.forEach { (year, items) ->
+                add(
+                    MemorySlide(
+                        coverUri = items.first().uri,
+                        title = year.toString(),
+                        subtitle = "${items.size} ${if (items.size == 1) "photo" else "photos"}",
+                        ids = items.map { it.id },
+                        source = "memory"
+                    )
+                )
+            }
+            surpriseMemories.take(12).forEach { item ->
+                add(
+                    MemorySlide(
+                        coverUri = item.uri,
+                        title = DateTimeFormatter.ofPattern("MMM d, yyyy")
+                            .format(Instant.ofEpochSecond(item.dateAdded).atZone(ZoneId.systemDefault())),
+                        subtitle = "Random pick",
+                        ids = listOf(item.id),
+                        source = "surprise"
+                    )
+                )
+            }
+        }
+    }
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 140.dp),
+        verticalArrangement = Arrangement.spacedBy(28.dp)
+    ) {
+        if (slides.isNotEmpty()) {
+            item {
+                SectionHeader(
+                    title = if (memoryGroups.isEmpty()) "Surprise me" else "Back on this date",
+                    subtitle = if (memoryGroups.isEmpty()) "Random picks from your library" else todayLabel
+                )
+                Spacer(modifier = Modifier.height(12.dp))
+                val carouselState = rememberCarouselState { slides.size }
+                HorizontalMultiBrowseCarousel(
+                    state = carouselState,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(216.dp),
+                    preferredItemWidth = 192.dp,
+                    itemSpacing = 10.dp,
+                    contentPadding = PaddingValues(horizontal = 0.dp)
+                ) { index ->
+                    val slide = slides[index]
+                    MemoryCard(
+                        slide = slide,
+                        onClick = {
+                            viewModel.setCurrentViewedMediaId(slide.ids.first())
+                            onMemoryClick(slide.ids.first(), slide.source)
+                        },
+                        modifier = Modifier
+                            .width(192.dp)
+                            .height(204.dp)
+                            .clip(MaterialTheme.shapes.extraLarge)
+                    )
+                }
+            }
+        }
+
+        item {
+            SectionHeader(title = "Categories", subtitle = "Browse by what's in your photos")
+            Spacer(modifier = Modifier.height(12.dp))
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                SmartCategorySpecs.chunked(2).forEach { rowSpecs ->
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        rowSpecs.forEach { spec ->
+                            Surface(
+                                onClick = { onCategorySelected(spec.category) },
+                                shape = RoundedCornerShape(20.dp),
+                                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(72.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .padding(horizontal = 14.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = spec.icon,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(22.dp)
+                                    )
+                                    Text(
+                                        spec.title,
+                                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Medium),
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        item {
+            SectionHeader(title = "Tools", subtitle = "Search inside photos and clean up copies")
+            Spacer(modifier = Modifier.height(12.dp))
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                ToolRow(
+                    icon = Icons.Outlined.TextFields,
+                    title = "Text recognition",
+                    subtitle = when {
+                        ocrStatus.isScanning -> "Indexing ${ocrStatus.indexedCount} of ${ocrStatus.totalCount}"
+                        ocrStatus.indexedCount > 0 -> "${ocrStatus.indexedCount} photos indexed"
+                        else -> "Find text inside screenshots and documents"
+                    },
+                    progress = if (ocrStatus.isScanning && ocrStatus.totalCount > 0) {
+                        ocrStatus.indexedCount.toFloat() / ocrStatus.totalCount
+                    } else null,
+                    actionLabel = if (ocrStatus.indexedCount > 0) "Re-index" else "Index",
+                    secondaryActionLabel = if (ocrStatus.indexedCount > 0) "Clear" else null,
+                    onAction = { viewModel.startOcrIndexing() },
+                    onSecondaryAction = { viewModel.clearOcrIndexing() }
+                )
+                ToolRow(
+                    icon = Icons.Default.CopyAll,
+                    title = "Duplicate finder",
+                    subtitle = when {
+                        duplicateStatus.isScanning -> "Scanning ${duplicateStatus.scannedCount} of ${duplicateStatus.totalCount}"
+                        duplicateStatus.duplicateGroups.isNotEmpty() -> {
+                            val total = duplicateStatus.duplicateGroups.sumOf { it.size - 1 }
+                            "$total duplicates in ${duplicateStatus.duplicateGroups.size} groups"
+                        }
+                        else -> "Find identical and similar photos"
+                    },
+                    progress = if (duplicateStatus.isScanning && duplicateStatus.totalCount > 0) {
+                        duplicateStatus.scannedCount.toFloat() / duplicateStatus.totalCount
+                    } else null,
+                    actionLabel = "Find duplicates",
+                    secondaryActionLabel = if (duplicateStatus.duplicateGroups.isNotEmpty()) "Clear" else null,
+                    onAction = { viewModel.scanForDuplicates() },
+                    onSecondaryAction = { viewModel.clearDuplicates() }
+                )
+            }
+        }
+
+        if (duplicateStatus.duplicateGroups.isNotEmpty()) {
+            item {
+                SectionHeader(title = "Duplicate groups")
+                Spacer(modifier = Modifier.height(12.dp))
+                Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                    duplicateStatus.duplicateGroups.forEachIndexed { index, group ->
+                        Text(
+                            "Group ${index + 1} · ${group.size} photos",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        LazyVerticalGrid(
+                            columns = GridCells.Fixed(3),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(130.dp),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            items(group, key = { it.id }) { item ->
+                                MediaGridThumbnail(
+                                    media = item,
+                                    onClick = {
+                                        viewModel.setCurrentViewedMediaId(item.id)
+                                        onMediaClick(item.id)
+                                    }
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SectionHeader(
+    title: String,
+    subtitle: String? = null
+) {
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Text(
+            title,
+            style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+            color = MaterialTheme.colorScheme.onSurface
+        )
+        if (subtitle != null) {
+            Text(
+                subtitle,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+    }
+}
+
+private data class MemorySlide(
+    val coverUri: Uri,
+    val title: String,
+    val subtitle: String,
+    val ids: List<Long>,
+    val source: String
+)
+
+@Composable
+private fun MemoryCard(
+    slide: MemorySlide,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Box(
+        modifier = modifier.clickable(onClick = onClick)
+    ) {
+        AsyncImage(
+            model = slide.coverUri,
+            contentDescription = null,
+            contentScale = ContentScale.Crop,
+            modifier = Modifier.fillMaxSize()
+        )
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .align(Alignment.BottomCenter)
+                .background(
+                    Brush.verticalGradient(
+                        listOf(Color.Transparent, Color.Black.copy(alpha = 0.68f))
+                    )
+                )
+                .padding(horizontal = 14.dp, vertical = 12.dp)
+        ) {
+            Column {
+                Text(
+                    slide.title,
+                    style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+                    color = Color.White
+                )
+                Text(
+                    slide.subtitle,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = Color.White.copy(alpha = 0.85f)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ToolRow(
+    icon: ImageVector,
+    title: String,
+    subtitle: String,
+    progress: Float?,
+    actionLabel: String,
+    secondaryActionLabel: String? = null,
+    onAction: () -> Unit,
+    onSecondaryAction: () -> Unit = {}
+) {
+    Surface(
+        shape = RoundedCornerShape(20.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(modifier = Modifier.padding(16.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    modifier = Modifier
+                        .size(40.dp)
+                        .clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.surfaceContainerHigh),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        icon,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+                Spacer(modifier = Modifier.size(12.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        title,
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold)
+                    )
+                    Text(
+                        subtitle,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+            if (progress != null) {
+                Spacer(modifier = Modifier.height(12.dp))
+                LinearProgressIndicator(
+                    progress = { progress },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(8.dp))
+                )
+            } else {
+                Spacer(modifier = Modifier.height(10.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilledTonalButton(onClick = onAction) {
+                        Text(actionLabel)
+                    }
+                    if (secondaryActionLabel != null) {
+                        TextButton(onClick = onSecondaryAction) {
+                            Text(secondaryActionLabel)
+                        }
+                    }
+                }
             }
         }
     }
@@ -671,18 +671,15 @@ fun SearchScreen(
 
 private data class SmartCategorySpec(
     val title: String,
-    val icon: ImageVector,
-    val lightBg: Color,
-    val darkBg: Color,
-    val lightText: Color,
-    val darkText: Color
+    val category: String,
+    val icon: ImageVector
 )
 
 private val SmartCategorySpecs = listOf(
-    SmartCategorySpec("Pets", Icons.Default.Pets, Color(0xFFFFF3E0), Color(0xFF3E2723), Color(0xFFE65100), Color(0xFFFFCC80)),
-    SmartCategorySpec("Food", Icons.Default.Restaurant, Color(0xFFFBE9E7), Color(0xFF4E1A0C), Color(0xFFD84315), Color(0xFFFFAB91)),
-    SmartCategorySpec("Documents", Icons.Default.Description, Color(0xFFE0F7FA), Color(0xFF00363A), Color(0xFF00838F), Color(0xFF80DEEA)),
-    SmartCategorySpec("Nature", Icons.Default.Terrain, Color(0xFFE8F5E9), Color(0xFF1B3E20), Color(0xFF2E7D32), Color(0xFFA5D6A7)),
-    SmartCategorySpec("Screenshots", Icons.Default.Smartphone, Color(0xFFF3E5F5), Color(0xFF311B92), Color(0xFF6A1B9A), Color(0xFFE1BEE7)),
-    SmartCategorySpec("Selfies", Icons.Default.Face, Color(0xFFFCE4EC), Color(0xFF4A1228), Color(0xFFC2185B), Color(0xFFF8BBD0))
+    SmartCategorySpec("Pets", "Pets", Icons.Default.Pets),
+    SmartCategorySpec("Food", "Food", Icons.Default.Restaurant),
+    SmartCategorySpec("Documents", "Documents & Receipts", Icons.Default.Description),
+    SmartCategorySpec("Nature", "Nature", Icons.Default.Terrain),
+    SmartCategorySpec("Screenshots", "Screenshots", Icons.Default.Smartphone),
+    SmartCategorySpec("Selfies", "Selfies", Icons.Default.Face)
 )
