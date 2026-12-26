@@ -25,6 +25,7 @@ import androidx.paging.PagingData
 import androidx.paging.filter
 import androidx.paging.map
 import androidx.print.PrintHelper
+import com.lazzy.gallery.data.local.ExifUpdate
 import com.lazzy.gallery.data.local.GalleryDatabase
 import com.lazzy.gallery.data.local.MediaEntity
 import kotlinx.coroutines.CoroutineScope
@@ -219,40 +220,6 @@ class MediaRepository(context: Context) {
         }
         prefs.edit().putStringSet("hidden_albums", current).apply()
         return isHidden
-    }
-
-    /** Warms the on-disk thumbnail cache in the background. */
-    suspend fun aggressivePrecacheThumbnails(limit: Int = 300) = withContext(Dispatchers.IO) {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return@withContext
-        val thumbDir = File(context.cacheDir, "thumbnails").apply { if (!exists()) mkdirs() }
-        val allEntities = try {
-            mediaDao.getAllMedia().take(limit)
-        } catch (_: Exception) {
-            emptyList()
-        }
-
-        for (entity in allEntities) {
-            val thumbFile = File(thumbDir, "${entity.id}.jpg")
-            if (!thumbFile.exists() || thumbFile.length() == 0L) {
-                try {
-                    val rawBitmap = context.contentResolver.loadThumbnail(
-                        entity.toMediaModel().uri,
-                        android.util.Size(300, 300),
-                        null
-                    )
-                    val tempFile = File(thumbDir, "${entity.id}.tmp")
-                    val softwareBitmap = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && rawBitmap.config == android.graphics.Bitmap.Config.HARDWARE) {
-                        rawBitmap.copy(android.graphics.Bitmap.Config.ARGB_8888, false)
-                    } else null
-                    val bmp = softwareBitmap ?: rawBitmap
-                    java.io.FileOutputStream(tempFile).use { out ->
-                        bmp.compress(android.graphics.Bitmap.CompressFormat.JPEG, 78, out)
-                    }
-                    softwareBitmap?.recycle()
-                    tempFile.renameTo(thumbFile)
-                } catch (_: Exception) { }
-            }
-        }
     }
 
     suspend fun fetchAlbumInfo(albumName: String): AlbumInfo = withContext(Dispatchers.IO) {
@@ -1002,10 +969,11 @@ class MediaRepository(context: Context) {
             return@withContext
         }
 
+        val updates = mutableListOf<ExifUpdate>()
         for (candidate in candidates) {
             val info = readExifFromUri(Uri.parse(candidate.uriString)) ?: continue
-            try {
-                mediaDao.updateExif(
+            updates.add(
+                ExifUpdate(
                     id = candidate.id,
                     cameraModel = exifValue(info.cameraModel),
                     lensModel = exifValue(info.lensModel),
@@ -1014,7 +982,10 @@ class MediaRepository(context: Context) {
                     exposureTime = exifValue(info.exposureTime),
                     focalLength = exifValue(info.focalLength)
                 )
-            } catch (_: Exception) { }
+            )
+        }
+        if (updates.isNotEmpty()) {
+            try { mediaDao.updateExifBatch(updates) } catch (_: Exception) { }
         }
     }
 
@@ -1392,7 +1363,9 @@ class MediaRepository(context: Context) {
                 } catch (e: SecurityException) {
                     throw IllegalStateException("Could not $action media", e)
                 }
-                if (updated <= 0) throw IllegalStateException("Could not $action media")
+                if (updated <= 0 && trash) {
+                    throw IllegalStateException("Could not $action media")
+                }
             }
             return null
         }
@@ -1465,6 +1438,7 @@ class MediaRepository(context: Context) {
 
         val hashedItems = mutableListOf<Pair<MediaModel, Long>>()
         val hashes = LongArray(total)
+        val pHashUpdates = mutableListOf<Pair<Long, Long>>()
 
         // Hash uncached images in parallel batches in Rust instead of one-by-one.
         // Cached hashes come straight from Room and never touch the file system.
@@ -1509,7 +1483,7 @@ class MediaRepository(context: Context) {
                         }
                         hashes[i] = hash
                         if (hash != 0L) {
-                            try { mediaDao.updatePHash(item.id, hash) } catch (_: Exception) { }
+                            pHashUpdates.add(Pair(item.id, hash))
                         }
                     }
                 }
@@ -1526,6 +1500,10 @@ class MediaRepository(context: Context) {
             }
             start = end
             onProgress(start, total)
+        }
+
+        if (pHashUpdates.isNotEmpty()) {
+            try { mediaDao.updatePHashes(pHashUpdates) } catch (_: Exception) { }
         }
 
         if (hashedItems.size < 2) return@withContext emptyList()

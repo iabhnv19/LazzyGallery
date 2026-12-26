@@ -15,6 +15,16 @@ data class MediaSyncState(val id: Long, val dateModified: Long, val isTrashed: B
 
 data class MediaExifCandidate(val id: Long, val uriString: String)
 
+data class ExifUpdate(
+    val id: Long,
+    val cameraModel: String?,
+    val lensModel: String?,
+    val aperture: String?,
+    val iso: String?,
+    val exposureTime: String?,
+    val focalLength: String?
+)
+
 data class AlbumSummaryRow(
     val albumName: String,
     val coverUriString: String,
@@ -103,25 +113,8 @@ interface MediaDao {
     @Query("DELETE FROM media_index WHERE id IN (:ids)")
     suspend fun deleteByIds(ids: List<Long>)
 
-    /** Removes rows for media no longer present in MediaStore. */
-    @Query("DELETE FROM media_index WHERE id NOT IN (:activeIds)")
-    suspend fun deleteStaleIds(activeIds: List<Long>)
-
     @Query("DELETE FROM media_index")
     suspend fun clearAll()
-
-    @Transaction
-    suspend fun replaceAll(entities: List<MediaEntity>) {
-        clearAll()
-        insertAll(entities)
-    }
-
-    @Transaction
-    suspend fun syncIncremental(entities: List<MediaEntity>) {
-        if (entities.isEmpty()) return
-        insertAll(entities)
-        deleteStaleIds(entities.map { it.id })
-    }
 
     @Query("UPDATE media_index SET isFavorite = :isFavorite WHERE id = :id")
     suspend fun updateFavorite(id: Long, isFavorite: Boolean)
@@ -142,8 +135,30 @@ interface MediaDao {
         }
     }
 
+    @Transaction
+    suspend fun updateExifBatch(entries: List<ExifUpdate>) {
+        for (entry in entries) {
+            updateExif(
+                id = entry.id,
+                cameraModel = entry.cameraModel,
+                lensModel = entry.lensModel,
+                aperture = entry.aperture,
+                iso = entry.iso,
+                exposureTime = entry.exposureTime,
+                focalLength = entry.focalLength
+            )
+        }
+    }
+
     @Query("UPDATE media_index SET pHash = :hash WHERE id = :id")
     suspend fun updatePHash(id: Long, hash: Long)
+
+    @Transaction
+    suspend fun updatePHashes(entries: List<Pair<Long, Long>>) {
+        for ((id, hash) in entries) {
+            updatePHash(id, hash)
+        }
+    }
 
     @Query("""
         SELECT id, uriString FROM media_index

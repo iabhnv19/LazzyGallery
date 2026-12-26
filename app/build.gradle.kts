@@ -96,8 +96,6 @@ dependencies {
     implementation(libs.androidx.paging.compose)
     ksp(libs.androidx.room.compiler)
 
-    implementation(libs.androidx.work.runtime.ktx)
-
     implementation("com.google.android.gms:play-services-mlkit-text-recognition:19.0.2")
 
     implementation("androidx.profileinstaller:profileinstaller:1.4.1")
